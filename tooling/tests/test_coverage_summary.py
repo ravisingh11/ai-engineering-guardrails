@@ -13,12 +13,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class CoverageSummaryTests(unittest.TestCase):
     def run_coverage(self, report: str, status: int, *, summary_enabled: bool = True,
-                     measurements: bool = False, probe_git: bool = False):
+                     measurements: bool = False, probe_git: bool = False, test_status: int = 0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "tooling").mkdir()
             shutil.copy2(ROOT / "tooling/changed_code_coverage.sh", root / "tooling")
             shutil.copy2(ROOT / "tooling/proof_measurements.py", root / "tooling")
+            shutil.copy2(ROOT / "tooling/test.sh", root / "tooling")
+            shutil.copy2(ROOT / "tooling/test-suites.sh", root / "tooling")
             binaries = root / "bin"
             binaries.mkdir()
             coverage = binaries / "coverage"
@@ -29,6 +31,7 @@ class CoverageSummaryTests(unittest.TestCase):
                 '    printf \'%s=%s\\n\' "$key" "$(git config --get "$key")"\n'
                 '  done\n'
                 'fi\n'
+                'if [[ "$1" == "run" ]]; then exit "$TEST_SUITE_STATUS"; fi\n'
                 'if [[ "$1" == "xml" ]]; then\n'
                 '  printf \'%s\\n\' \'<class filename="full-test-suite/scripts/full_test_suite_runner.py"/>\' '
                 '\'<class filename="full-test-suite/scripts/full_test_suite_executor.py"/>\' '
@@ -62,6 +65,7 @@ class CoverageSummaryTests(unittest.TestCase):
                 "PROOF_COVERAGE_TARGET": "90",
                 "TEST_REPORT": report,
                 "TEST_STATUS": str(status),
+                "TEST_SUITE_STATUS": str(test_status),
                 "TEST_JSON": '{"total_num_lines": 20, "total_num_violations": 1}',
             }
             if probe_git:
@@ -137,7 +141,14 @@ class CoverageSummaryTests(unittest.TestCase):
     def test_coverage_children_disable_automatic_git_maintenance(self):
         completed, _ = self.run_coverage("# Diff Coverage", 0, probe_git=True)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.splitlines(), [
+        configuration_lines = [line for line in completed.stdout.splitlines() if line.startswith(("maintenance.", "gc."))]
+        self.assertEqual(configuration_lines, [
             "maintenance.auto=false", "maintenance.autoDetach=false",
             "gc.auto=0", "gc.autoDetach=false",
         ] * 8)
+
+    def test_failed_tests_do_not_publish_a_passing_coverage_comparison(self):
+        completed, summary = self.run_coverage("# Diff Coverage", 0, test_status=9)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(summary, "Earlier step summary\n")
+        self.assertEqual(completed.stdout.count("Suite "), 8)

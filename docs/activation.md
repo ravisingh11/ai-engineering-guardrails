@@ -18,8 +18,8 @@ checks, not evidence that they are enabled, executed, or passing.
    environment the check declares. Configuration and old results are not a pass.
 
 Use `ai-toolkit doctor` or `python3 .proof/doctor.py` to inspect setup without
-running producers. Command values come from local environment variables or
-GitHub repository variables. Secret values stay in the provider platform or
+running producers. Command values come from nonempty environment variables
+or repository-owned `.proof/commands.json`. Secret values stay in the provider platform or
 the trusted `proof-providers` environment. Fork credentials remain withheld.
 
 ## Enable, verify, enforce, or disable

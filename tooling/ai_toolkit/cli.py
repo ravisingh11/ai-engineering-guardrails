@@ -546,7 +546,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         arguments = ["--target", str(target), "--operation", args.operation, "--json"]
         if args.github:
             arguments.extend(["--github", args.github])
-        completed = run_python(script_path("doctor", target), arguments, cwd=target, capture=True, environment=quiet_environment())
+        # Inspection uses this CLI's trusted distribution, never executable
+        # helpers supplied by the repository being inventoried.
+        completed = run_python(script_path("doctor", target, prefer_installed=False), arguments, cwd=target, capture=True, environment=quiet_environment())
         if not completed.stdout.strip():
             raise ToolkitError("setup diagnostic unavailable: " + (completed.stderr or "").strip())
         doctor_report = json.loads(completed.stdout)
@@ -557,7 +559,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if any(row["state"] == "missing" for row in components.values()):
         exit_code = 1
     payload = {"version": 1, "kind": "toolkit-doctor", "components": components, "capabilities": rows, "proof": doctor_report, "activation": doctor_report.get("activation", [])}
-    _emit(payload, args.json, report.render_doctor(target, doctor_report, rows, components))
+    if getattr(args, "adoption", False):
+        payload = report.adoption_report(doctor_report, components, operation=args.operation)
+        _emit(payload, True, "")
+    else:
+        _emit(payload, args.json, report.render_doctor(target, doctor_report, rows, components))
     return exit_code
 
 
@@ -1114,6 +1120,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--operation", choices=("change", "release"), default="change")
     sub.add_argument("--github", metavar="OWNER/REPO")
     sub.set_defaults(func=cmd_doctor)
+
+    sub = subparsers.add_parser("adoption", help="export versioned read-only adoption observations as JSON")
+    common(sub)
+    sub.add_argument("--operation", choices=("change", "release"), default="change")
+    sub.set_defaults(func=cmd_doctor, github=None, adoption=True)
 
     sub = subparsers.add_parser("check", help="run the installed scanner and report what ran, failed, and remains unverified")
     common(sub)

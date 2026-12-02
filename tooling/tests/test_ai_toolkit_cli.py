@@ -1281,3 +1281,60 @@ class FixtureIsolationTests(unittest.TestCase):
                     self.assertEqual(fixture.git("config", "--get", "core.hooksPath"), os.devnull)
                 finally:
                     fixture.doCleanups()
+
+
+class AdoptionExportTests(CliFixture):
+    def test_inspection_does_not_execute_candidate_helpers(self):
+        code, _, err = run_cli("init", "--target", str(self.target), "--components", "proof", "--no-actions", "--yes")
+        self.assertEqual(code, 0, err)
+        sentinel = self.target / "unexpected-execution"
+        (self.target / ".proof/doctor.py").write_text(f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\nraise RuntimeError('private-helper')\n")
+        (self.target / ".proof/run_repository_command.py").write_text("raise RuntimeError('private-helper')\n")
+        for command in ("doctor", "adoption"):
+            code, out, err = run_cli(command, "--target", str(self.target), "--json")
+            self.assertIn(code, (0, 1), err)
+            self.assertIsInstance(json.loads(out), dict)
+            self.assertFalse(sentinel.exists())
+            self.assertNotIn("private-helper", out + err)
+
+    def test_adoption_is_read_only_redacted_and_never_authenticates_local_files(self):
+        code, _, err = run_cli("init", "--target", str(self.target), "--components", "proof", "--no-actions", "--yes")
+        self.assertEqual(code, 0, err)
+        (self.target / ".proof/commands.json").write_text(json.dumps({"version": 1, "commands": {"build": "private-command"}, "setup": "private-setup"}))
+        self.git("add", ".")
+        self.git("commit", "-qm", "install")
+        head = self.git("rev-parse", "HEAD")
+        evidence = self.target / ".artifacts/proof/evidence.json"
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        for status in ("passed", "failed", "blocked", "not_run"):
+            result = {"producer": "fixture", "status": status}
+            result.update({"evidence": ["private-output https://github.com/example/repo/actions/runs/123/attempts/2"]}
+                          if status in {"passed", "failed"} else {"reason": "not executed"})
+            for revision in (head, "b" * 40):
+                evidence.write_text(json.dumps({"version": 2, "subject": {"type": "git-commit", "revision": revision},
+                                                "results": {"build": {"repository-build": result}}}))
+                before = {path.relative_to(self.target): path.read_bytes() for path in self.target.rglob("*")
+                          if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts}
+                code, out, err = run_cli("adoption", "--target", str(self.target))
+                self.assertIn(code, (0, 1), err)
+                payload = json.loads(out)
+                self.assertEqual(payload["version"], 1)
+                self.assertEqual(payload["kind"], "toolkit-adoption")
+                self.assertEqual(len(payload["checks"]), 33)
+                build = next(row for row in payload["checks"] if row["id"] == "build")
+                self.assertEqual(build["configuration_source"], ".proof/commands.json")
+                self.assertEqual(build["executed"], True if status in {"passed", "failed"} else None)
+                self.assertFalse(build["verified"])
+                self.assertEqual(build["subject"]["revision"], revision)
+                self.assertEqual(build["bound_to_head"], revision == head)
+                self.assertEqual(build["evidence"]["status"], status)
+                self.assertIsNone(build["enforced"]["platform"])
+                self.assertFalse(build["enforced"]["policy"])
+                self.assertEqual(build["evidence"]["links"], ["https://github.com/example/repo/actions/runs/123/attempts/2"] if status in {"passed", "failed"} else [])
+                self.assertNotIn("private-", out)
+                after = {path.relative_to(self.target): path.read_bytes() for path in self.target.rglob("*")
+                         if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts}
+                self.assertEqual(before, after)
+        evidence.unlink()
+        _, out, _ = run_cli("adoption", "--target", str(self.target))
+        self.assertTrue(all(row["executed"] is None and row["verified"] is False for row in json.loads(out)["checks"]))

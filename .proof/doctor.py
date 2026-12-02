@@ -301,8 +301,12 @@ def activation_rows(target: Path, documents: list[dict], selected: dict, provide
         hint = activation.hints(control, provider_id, providers[provider_id], target=target)
         files = [{"path": relative, "installed": (target / relative).is_file()
                   and (target / relative).resolve().is_relative_to(target)} for relative in hint["installed_files"]]
-        variables = [{"name": name, "configured_locally": bool(environment.get(name, "").strip())
-                      and (name not in hint["enabled_values"] or environment.get(name) == hint["enabled_values"][name]),
+        command_check = next((row for row in checks if row["id"] == "local.command." + identifier), {})
+        command_configured = command_check.get("status") == "configured"
+        variables = [{"name": name, "configured_locally": (command_configured if name == activation.COMMANDS.get(identifier)
+                                             and provider_id == "repository-" + identifier else
+                                             bool(environment.get(name, "").strip())
+                                             and (name not in hint["enabled_values"] or environment.get(name) == hint["enabled_values"][name])),
                       "ci": "not inspected here; use --github for metadata"} for name in hint["variables"]]
         credentials = [{"name": name, "declared_locally": name in environment,
                         "validity": "unverified"} for name in hint["credential_names"]]
@@ -326,6 +330,9 @@ def activation_rows(target: Path, documents: list[dict], selected: dict, provide
                        "manual": hint["manual"], "guide": hint["guide"], "next_steps": next_steps,
                        "evidence": {"revision": subject.get("revision"), "subject_type": subject.get("type"),
                                     "current_head": head, "bound_to_head": bound, "status": status,
+                                    "links": sorted({match.group(0) for record in result.get("evidence", [])
+                                                     if isinstance(record, str) for match in re.finditer(
+                                                         r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/attempts/[0-9]+)?", record)}),
                                     "verified": bool(bound and status in {"passed", "failed"})}})
     return output
 
@@ -427,22 +434,33 @@ def diagnose(target: Path, *, operation: str = "change", environment: dict | Non
             "Declared documents exist and are nonempty; accuracy still needs review." if valid else "Ground-truth declaration is invalid, empty, or references missing/empty documents.",
             "Set .proof/ground-truth-ai.yaml documents to real repository-relative documentation paths.")
 
-    working_directory = environment.get("PROOF_WORKING_DIRECTORY", ".").strip() or "."
-    working = (target / working_directory).resolve()
-    valid_working = working.is_relative_to(target) and working.is_dir()
+    commands = trusted_module("tooling/run_repository_command.py", "run_repository_command.py")
+    try:
+        commands.resolve(target, "build", environment)
+        valid_working = True
+    except (OSError, ValueError):
+        valid_working = False
     add("local.working-directory", "configured" if valid_working else "action_needed",
-        "Working directory is inside the repository." if valid_working else "Working directory is missing or escapes the repository.",
-        "Set PROOF_WORKING_DIRECTORY to an existing repository-relative directory.")
+        "Command configuration is valid and working directory is inside the repository." if valid_working
+        else "Command configuration is invalid or its working directory is missing or escapes the repository.",
+        "Review .proof/commands.json and PROOF_WORKING_DIRECTORY; use an existing repository-relative directory.")
 
     for control_id, selection in sorted(selected.items()):
         provider_id = selection["authoritative"]
         command = producer.COMMAND_PRODUCERS.get(control_id)
         if command and command[1] == provider_id:
             variable = command[0]
-            configured = bool(environment.get(variable, "").strip())
+            try:
+                resolved = commands.resolve(target, control_id, environment)
+                configured = bool(resolved["command"])
+                source = resolved["sources"]["command"]
+            except (OSError, ValueError):
+                configured, source = False, "invalid configuration"
             add(f"local.command.{control_id}", "configured" if configured else "action_needed",
-                f"{variable} is set locally; not executed." if configured else f"{variable} is unset locally.",
-                f"Export {variable} with a real repository command, then run scan.py; configure the Actions variable separately.")
+                f"Command configured via {source}; not executed." if configured
+                else f"{variable} or .proof/commands.json is missing or invalid.",
+                f"Configure {variable} or the repository-owned .proof/commands.json, then run check explicitly.")
+            checks[-1]["configuration_source"] = source
         elif provider_id in {"semgrep-ce", "gitleaks"}:
             binary = "semgrep" if provider_id == "semgrep-ce" else "gitleaks"
             version = producer.SEMGREP_VERSION if binary == "semgrep" else producer.GITLEAKS_VERSION

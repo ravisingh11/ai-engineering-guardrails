@@ -79,6 +79,21 @@ class DoctorTests(unittest.TestCase):
         self.report(environment={})
         self.assertEqual(snapshot(), before)
 
+    def test_file_commands_match_local_execution_without_executing_or_disclosing(self):
+        config = self.target / ".proof/commands.json"
+        config.write_text(json.dumps({"version": 1, "commands": {"build": "private-build"}, "setup": "private-setup"}))
+        rows = self.checks(self.report(environment={}))
+        self.assertEqual(rows["local.command.build"]["status"], "configured")
+        self.assertEqual(rows["local.command.build"]["configuration_source"], ".proof/commands.json")
+        report = self.report(environment={"PROOF_BUILD_COMMAND": "private-override"})
+        self.assertEqual(self.checks(report)["local.command.build"]["configuration_source"], "environment")
+        self.assertNotIn("private-", json.dumps(report))
+        build = next(row for row in report["activation"] if row["id"] == "build")
+        self.assertFalse(any("PROOF_BUILD_COMMAND" in gap for gap in build["configuration_gaps"]))
+        config.write_text("private invalid configuration")
+        self.assertEqual(self.checks(self.report())["local.command.build"]["status"], "action_needed")
+        self.assertNotIn("private invalid", json.dumps(self.report()))
+
     def test_installed_cli_works_without_canonical_checkout_and_does_not_write(self):
         before = self.git("status", "--porcelain")
         environment = {key: value for key, value in os.environ.items()

@@ -10,6 +10,13 @@ or evidence contracts require a major release and migration guidance.
 
 ### v2.4.0 candidate
 
+- Add an installed-interpreter source launcher and actionable Python 3.11+ diagnostics before CLI/archive imports.
+- Share nonempty-environment / repository-owned command-file resolution across local producers, diagnostics and CI; preserve command redaction and exact-clean-revision checks.
+- Add a versioned read-only adoption export with original subjects, explicit local-file trust limits, and separate policy/platform enforcement observations.
+- Generate recorded provider/client verification summaries from their ledgers and reject stale summaries during repository validation.
+- Shorten the README checkpoint presentation, repair candidate/client maturity claims, and add a first-result walkthrough.
+- Use one eight-suite inventory for ordinary and instrumented tests, expose per-suite elapsed time, and remove the duplicate staged-scanner acceptance run. Independent CI checks retain separate execution.
+
 - Rename the project to **AI Engineering Guardrails** and use `ravisingh11/ai-engineering-guardrails` for current links, setup and report branding. Keep CLI/configuration identifiers, Proof contracts, published assets and recorded evidence identities unchanged.
 
 - Add read-only checkpoint planning using the existing 33-check catalog and provider selections.

@@ -117,13 +117,20 @@ On a repository that already has `.proof/`, `init` fills gaps only and
 records the installation; it never rewrites an installed runtime. Use `update`
 to refresh.
 
-### Repository commands stay in repository variables
+### Repository-owned commands
 
-Discovered commands are printed as `gh variable set PROOF_..._COMMAND`
-lines and, with `--apply-variables`, set through `gh`. They are never written
-into `toolkit.toml` or any committed file, so a pull request cannot change
-what CI executes. Local scans read the same names from the environment
-(`export PROOF_UNIT_TEST_COMMAND=...`).
+Discovery proposes repository variables and `--apply-variables` sets them through
+`gh`. It never writes commands into `toolkit.toml` or creates `.proof/commands.json`.
+Consumers can explicitly maintain that JSON file for nonsecret commands. Local
+producers, doctor and CI share the resolver: nonempty `PROOF_*` environment values
+win, then file values apply. Whitespace-only overrides fall back to the file.
+A `PROOF_SETUP_COMMAND=true` override explicitly selects a no-op setup when
+application dependencies have already been prepared.
+
+Commands run in unprivileged candidate jobs, never the trusted metadata collector.
+A PR can change its repository-owned commands, so review those changes with the
+application code. Credential values stay outside this file. See the
+[command configuration example](quickstart.md#checked-in-producer-commands-for-fork-ci).
 
 ### `toolkit.toml`
 
@@ -167,6 +174,12 @@ from the installer's ownership markers on the first `update`.
 
 ## Diagnose: `doctor`
 
+For candidate source checkouts, `tooling/ai-toolkit doctor --target .` selects an
+installed Python 3.11+ automatically. It installs nothing. An unsupported Python
+invocation now exits with a version diagnostic before importing CLI modules.
+Use `python3.11` or newer explicitly with the portable archive.
+
+
 ```bash
 python3 ai-toolkit.pyz doctor --target .
 ```
@@ -189,6 +202,12 @@ variables, or branch rules are touched.
 
 Every gap prints one concrete next action. `verified` describes the evidence
 that exists; it is not a pass.
+
+## Export adoption observations
+
+The candidate CLI adds `tooling/ai-toolkit adoption --target .` (JSON output).
+See the [adoption contract](adoption.md) for field meanings and trust limits.
+This command is read-only and retains doctor's nonzero status when setup gaps exist.
 
 ## Check: what ran, what failed, what remains unverified
 
@@ -299,10 +318,12 @@ source paths, preset version, and published historical assets are preserved.
 
 - `doctor` never executes anything; `verified` comes only from existing
   revision-bound evidence.
-- Commands live in repository variables and the local environment, never in
-  committed files.
-- `.proof/` remains the public runtime contract; the CLI writes it
-  through the installer and reads it through the installed scripts.
+- Repository-owned `.proof/commands.json` can declare nonsecret commands.
+  Nonempty environment variables take precedence in both local execution and CI;
+  the installer never owns or overwrites that configuration.
+- `.proof/` remains the public runtime contract. The CLI writes it through
+  the installer and executes its installed scanner for explicit checks.
+  Read-only diagnostics use the trusted CLI distribution, not target helpers.
 - Credentials stay in GitHub secrets or the provider platform.
 - The archive is pinned by release tag and checksum; nothing is fetched at
   run time.

@@ -252,8 +252,13 @@ decision.
 ## Local evidence
 
 `.proof/scan.py` resolves a clean full `HEAD` before local producers can
-pass. Repository commands run from `PROOF_WORKING_DIRECTORY`; absent
-commands report `not_run`. The scanner verifies the same clean revision before
+pass. The candidate local producer, doctor and CI share command resolution:
+nonempty `PROOF_*` environment values override the repository-owned
+`.proof/commands.json`, including setup and working directory. File commands
+are application-owned programs and run only after explicit producer execution;
+doctor reads configuration without executing it. Malformed configuration,
+symlinks and escaping/missing working directories cannot yield a pass.
+Absent commands report `not_run`. The scanner verifies the same clean revision before
 and after each configured command and local tool, so one producer cannot change
 the tree consumed by the next or publish passing evidence for a different tree.
 Semgrep CE and Gitleaks use pinned containers or exactly matching host versions.

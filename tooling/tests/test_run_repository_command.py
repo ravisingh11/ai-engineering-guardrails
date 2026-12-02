@@ -44,6 +44,16 @@ class CommandRunnerTests(unittest.TestCase):
             self.assertEqual(self.invoke(), 0)
         self.assertEqual((self.root / "package/result").read_text(), "override")
 
+    def test_whitespace_environment_falls_back_and_sources_never_contain_values(self):
+        self.write(commands={"build": "private-build"}, setup="private-setup")
+        resolved = MODULE.resolve(self.root, "build", {"PROOF_BUILD_COMMAND": " \t ", "PROOF_WORKING_DIRECTORY": " "})
+        self.assertEqual(resolved["command"], "private-build")
+        self.assertEqual(resolved["sources"]["command"], ".proof/commands.json")
+        resolved = MODULE.resolve(self.root, "build", {"PROOF_BUILD_COMMAND": "private-override"})
+        self.assertEqual(resolved["command"], "private-override")
+        self.assertEqual(resolved["sources"]["command"], "environment")
+        self.assertNotIn("private", json.dumps(resolved["sources"]))
+
     def test_discovery_never_runs_commands_and_absence_is_false(self):
         with patch.object(MODULE.subprocess, "run") as run, patch("builtins.print") as output:
             self.assertEqual(self.invoke("--configured"), 0)

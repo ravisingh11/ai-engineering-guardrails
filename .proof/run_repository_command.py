@@ -9,6 +9,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+from typing import Mapping
 
 VARIABLES = {
     "build": "PROOF_BUILD_COMMAND",
@@ -47,18 +48,37 @@ def configuration(root: Path) -> dict:
     return document
 
 
-def selected(root: Path, name: str) -> tuple[str, str, Path]:
+def resolve(root: Path, name: str, environment: Mapping[str, str] | None = None) -> dict:
+    """Resolve reviewed commands once for diagnostics, local producers and CI.
+
+    Returns command text only to executing callers. Diagnostic/export callers
+    must expose source labels, never command or setup values.
+    """
+    environment = os.environ if environment is None else environment
     config = configuration(root)
-    command = os.environ.get(VARIABLES[name]) or config.get("commands", {}).get(name, "")
-    setup = os.environ.get("PROOF_SETUP_COMMAND") or config.get("setup", "")
-    relative = os.environ.get("PROOF_WORKING_DIRECTORY") or config.get("working_directory", ".")
-    directory = Path(relative)
+
+    def choose(variable: str, fallback: str) -> tuple[str, str]:
+        value = environment.get(variable, "").strip()
+        return (value, "environment") if value else (fallback.strip(), ".proof/commands.json")
+
+    command, command_source = choose(VARIABLES[name], config.get("commands", {}).get(name, ""))
+    setup, setup_source = choose("PROOF_SETUP_COMMAND", config.get("setup", ""))
+    relative, directory_source = choose("PROOF_WORKING_DIRECTORY", config.get("working_directory", "."))
+    directory = Path(relative or ".")
     if directory.is_absolute() or ".." in directory.parts:
         raise ValueError("working directory must be relative within the repository")
     directory = (root / directory).resolve()
     if not directory.is_relative_to(root.resolve()) or not directory.is_dir():
         raise ValueError("working directory must exist within the repository")
-    return command, setup, directory
+    return {"command": command, "setup": setup, "directory": directory,
+            "sources": {"command": command_source if command else "unconfigured",
+                        "setup": setup_source if setup else "unconfigured",
+                        "working_directory": directory_source if config or environment.get("PROOF_WORKING_DIRECTORY", "").strip() else "default"}}
+
+
+def selected(root: Path, name: str) -> tuple[str, str, Path]:
+    resolved = resolve(root, name)
+    return resolved["command"], resolved["setup"], resolved["directory"]
 
 
 def main() -> int:

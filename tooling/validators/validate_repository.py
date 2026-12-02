@@ -651,6 +651,7 @@ def main() -> int:
     validate_links_and_docs()
     validate_no_machine_paths()
     validate_documentation_coverage()
+    subprocess.run([sys.executable, str(ROOT / "tooling/verification_status.py"), "--check"], check=True)
     print(f"Validated {skills} skills, {controls} controls, Proof schemas, and documentation")
     return 0
 

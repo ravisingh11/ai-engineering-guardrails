@@ -83,7 +83,7 @@ class SelfCheckTests(unittest.TestCase):
             "PROOF_FORMAT_LINT_COMMAND": "tooling/lint.sh",
             "PROOF_MIGRATION_VALIDATION_COMMAND":
                 "python3 tooling/validators/validate_no_migrations.py",
-            "PROOF_SETUP_COMMAND": "",
+            "PROOF_SETUP_COMMAND": "true",
             "PROOF_WORKING_DIRECTORY": ".",
         }
         for key, value in expected.items():

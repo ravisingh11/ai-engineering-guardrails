@@ -35,22 +35,8 @@ cd "${repo_root}"
 mkdir -p "$(dirname "${coverage_file}")"
 coverage erase
 
-coverage run \
-  -m unittest discover -s proof/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s tooling/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s tooling/validators/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s examples/python-demo -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/_shared-project-ops/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/full-test-suite/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/issue-operator/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s security/semgrep/tests -p 'test_*.py'
+# The same suite inventory runs once with instrumentation.
+PROOF_TEST_COVERAGE=1 tooling/test.sh
 coverage combine --quiet
 coverage xml -o "${coverage_file}"
 

@@ -23,7 +23,8 @@ For evidence that an action skill worked, use the
 [real-client verification protocol](skill-verification.md); file validation and
 skill invocation alone do not prove the outcome.
 
-Also: [Vision and maturity](vision.md) (what is shipped, opt-in, or planned),
+Also: [First result](first-result.md), [adoption export](adoption.md),
+[recorded verification](verification-status.md), [Vision and maturity](vision.md) (what is shipped, opt-in, or planned),
 [self-check](self-check.md) and [contributing](../CONTRIBUTING.md) for
 developing the toolkit, the [repository rename](repository-rename.md) note,
 the [Guardrails to Proof migration](proof/migrating-from-guardrails.md),
