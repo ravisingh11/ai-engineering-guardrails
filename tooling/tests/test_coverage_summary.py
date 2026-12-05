@@ -28,8 +28,10 @@ exec(compile("value = True", str(root / "examples/python-demo/test_app.py"), "ex
 measurement.stop()
 print(json.dumps(sorted(measurement.get_data().measured_files())))
 """
-        result = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
-                                capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as directory:
+            environment = {**os.environ, "COVERAGE_FILE": str(Path(directory) / "probe.data")}
+            result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=environment,
+                                    capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         measured = {Path(path).resolve() for path in json.loads(result.stdout)}
         self.assertIn((ROOT / "tooling/test_execution.py").resolve(), measured)
