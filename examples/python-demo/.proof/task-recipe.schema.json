@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-software-toolkit.invalid/task-recipe.schema.json",
+  "title": "Bounded external task-to-PR attestation recipe manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "task", "comparison_base", "ground_truth", "skills", "commands", "finding_kinds", "allowed_actions", "budgets"],
+  "properties": {
+    "version": {"const": 1},
+    "task": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "intent", "acceptance"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "intent": {"$ref": "#/$defs/text"},
+        "acceptance": {
+          "type": "array", "minItems": 1, "maxItems": 50,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "example", "command", "expected_exit"],
+            "properties": {
+              "id": {"$ref": "#/$defs/id"}, "example": {"$ref": "#/$defs/text"},
+              "command": {"$ref": "#/$defs/id"}, "expected_exit": {"const": 0}
+            }
+          }
+        }
+      }
+    },
+    "comparison_base": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+    "ground_truth": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/$defs/pin"}},
+    "skills": {
+      "type": "object", "minProperties": 4, "maxProperties": 8,
+      "propertyNames": {"enum": ["prepare-safe-change", "spec-driven-development", "code-review", "address-pr-findings", "fix-security-finding", "generate-unit-tests", "dependency-upgrade", "fix-ci"]},
+      "additionalProperties": {"$ref": "#/$defs/pin"}
+    },
+    "commands": {
+      "type": "object", "minProperties": 1, "maxProperties": 50,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["argv", "source", "reviewed_by"],
+        "properties": {
+          "argv": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/$defs/text"}},
+          "source": {"$ref": "#/$defs/pin"}, "reviewed_by": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
+    "finding_kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["code", "security", "test", "dependency", "ci"]}},
+    "allowed_actions": {"type": "array", "uniqueItems": true, "contains": {"const": "read"}, "items": {"enum": ["read", "edit", "run-checks", "review"]}},
+    "budgets": {
+      "type": "object", "additionalProperties": false,
+      "required": ["max_steps", "max_repair_rounds", "max_seconds"],
+      "properties": {
+        "max_steps": {"type": "integer", "minimum": 1, "maximum": 100},
+        "max_repair_rounds": {"type": "integer", "minimum": 0, "maximum": 10},
+        "max_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 20000, "pattern": "\\S"},
+    "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$"},
+    "pin": {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "description": "Repository-relative regular file, or selected skill directory with all bundled files hashed"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

@@ -34,6 +34,11 @@ The [activation index](activation.md) covers all 33 checks. The
 [reading evidence guide](proof/reading-evidence.md) preserves detailed setup,
 provider limitations, and scorecard interpretation.
 
+For the candidate delivery workflow, see [high-velocity development](high-velocity-development.md):
+selective execution, single test execution, completion-driven scorecards,
+bounded task recipes and redacted telemetry. These additions preserve existing
+policy defaults and require deliberate adoption.
+
 ## Guides by area
 
 | Directory | Contents |

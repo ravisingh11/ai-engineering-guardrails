@@ -90,6 +90,15 @@ still uses its existing supported subjects; index receipts are not commit-bound 
 evidence. All 33 checks remain optional and Core remains advisory. See the
 [SDLC checkpoint guide](docs/sdlc-checkpoints.md) for the complete mapping.
 
+## High-velocity development candidate
+
+The next candidate adds selection-aware local execution, trusted-base execution
+graphs, bounded task-to-PR handoffs, and redacted execution telemetry. An optional
+toolkit-source workflow can derive tests and coverage from one instrumented run.
+Completion-driven scorecards retain exact PR/run provenance. See the
+[adoption and compatibility guide](docs/high-velocity-development.md). These
+features do not enable enforcement, merge, deploy or live-provider verification.
+
 ## Act on the checkpoint report
 
 Existing acceptance runs now finish with an **SDLC checkpoint report** in the

@@ -12,6 +12,8 @@ outcomes, and the diagnostics that tell you where setup stands.
 
 | Provider | Capabilities | Credential | Template | Command ownership | Guide |
 | --- | --- | --- | --- | --- | --- |
+| Toolkit Single-Execution Unit Tests (`github-actions-combined-unit-tests`) | `unit-tests` | ordinary read-only Actions token | `workflows/test-verification.yml` | Explicit toolkit-source instrumented execution, opt-in | [single test execution](../test-execution.md) |
+| Toolkit Single-Execution Changed Coverage (`github-actions-combined-changed-code-coverage`) | `changed-code-coverage` | ordinary read-only Actions token | `workflows/test-verification.yml` | Validate same-run test receipt before comparison, opt-in | [single test execution](../test-execution.md) |
 | GitHub CodeQL default setup | `deep-sast` | `GITHUB_TOKEN` with read access to Actions, checks, PRs, contents, and security events | none (GitHub-managed) | Explicitly selected managed setup; every configured language must be proven | [codeql.md](codeql.md) |
 | SonarQube | `static-quality`, `changed-code-coverage` | `SONAR_TOKEN` | `workflows/sonar.yml` | Scanner action plus the quality-gate wait action | [sonarqube.md](sonarqube.md) |
 | Snyk Code | `deep-sast` | `SNYK_TOKEN` | `workflows/snyk.yml` | Adapter: `snyk code test` | [snyk.md](snyk.md) |

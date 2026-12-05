@@ -26,6 +26,7 @@ NOT_INSTALLED = frozenset({
     "ai-toolkit-setup.yml",  # starter workflow for consuming repositories
     "security-scanning.yml",  # organization-style bundle; this repository runs the per-provider templates
     "soak.yml",  # awaits an environment-evidence producer
+    "test-verification.yml",  # optional toolkit-source single-execution adapter; manual adoption
 })
 # Other checked-in installations and the installer workflow maps they must contain.
 # The Python demo installs the Core and GitHub profiles.

@@ -10,6 +10,11 @@ or evidence contracts require a major release and migration guidance.
 
 ### v2.4.0 candidate
 
+- Bound local producer execution to selected applicable provider/control pairs and add trusted-base read-only execution graphs.
+- Add a resumable task recipe/attestation contract and redacted execution telemetry with explicit local-observation trust limits.
+- Add opt-in same-subject instrumented test reuse and a toolkit-source combined verification workflow with distinct alternative provider identities; existing defaults are preserved.
+- Refresh scorecards from trusted producer completion metadata using bounded collection, keeping stale heads, reruns, cancellations and event identities explicit.
+
 - Add an installed-interpreter source launcher and actionable Python 3.11+ diagnostics before CLI/archive imports.
 - Share nonempty-environment / repository-owned command-file resolution across local producers, diagnostics and CI; preserve command redaction and exact-clean-revision checks.
 - Add a versioned read-only adoption export with original subjects, explicit local-file trust limits, and separate policy/platform enforcement observations.

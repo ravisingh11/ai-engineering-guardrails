@@ -480,6 +480,62 @@
         "artifact_name_prefix": "proof-lifecycle-evidence-",
         "artifact_member": "lifecycle-receipt.json"
       }
+    },
+    "github-actions-combined-unit-tests": {
+      "display_name": "Toolkit Single-Execution Unit Tests",
+      "activation": "repository",
+      "capabilities": [
+        "unit-tests"
+      ],
+      "checks": {
+        "unit-tests": {
+          "check_name": "Verification Unit Tests",
+          "workflow": "Test Verification",
+          "workflow_path": ".github/workflows/test-verification.yml",
+          "trusted_paths": [
+            "tooling/test_execution.py",
+            "tooling/test.sh",
+            "tooling/test-suites.sh",
+            "tooling/changed_code_coverage.sh",
+            "tooling/coverage.ini",
+            "tooling/coverage-support/sitecustomize.py",
+            "tooling/requirements-ci.txt",
+            "tooling/requirements-lint.txt"
+          ]
+        }
+      },
+      "template": "workflows/test-verification.yml",
+      "template_available": true,
+      "secrets": [],
+      "enabled_by_default": false
+    },
+    "github-actions-combined-changed-code-coverage": {
+      "display_name": "Toolkit Single-Execution Changed Coverage",
+      "activation": "repository",
+      "capabilities": [
+        "changed-code-coverage"
+      ],
+      "checks": {
+        "changed-code-coverage": {
+          "check_name": "Verification Changed Code Coverage",
+          "workflow": "Test Verification",
+          "workflow_path": ".github/workflows/test-verification.yml",
+          "trusted_paths": [
+            "tooling/test_execution.py",
+            "tooling/test.sh",
+            "tooling/test-suites.sh",
+            "tooling/changed_code_coverage.sh",
+            "tooling/coverage.ini",
+            "tooling/coverage-support/sitecustomize.py",
+            "tooling/requirements-ci.txt",
+            "tooling/requirements-lint.txt"
+          ]
+        }
+      },
+      "template": "workflows/test-verification.yml",
+      "template_available": true,
+      "secrets": [],
+      "enabled_by_default": false
     }
   },
   "selections": {

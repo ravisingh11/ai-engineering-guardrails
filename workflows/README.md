@@ -556,3 +556,16 @@ workflow exercises the candidate CLI archive on PRs and explicit maintainer
 dispatch. It is not a distributed consumer workflow, does not activate checks,
 and does not execute lifecycle or polyglot producers. A final merged-source run
 retains the verified archive and consumer-compatibility record for release review.
+
+## Optional single-execution toolkit verification
+
+`test-verification.yml` is a source-only adapter for this toolkit's instrumented
+eight-suite inventory. It is not installed or selected by Core, starter, or
+GitHub defaults. To explicitly adopt it, use the supported setup in
+[the execution guide](../docs/test-execution.md). Its checks are
+`Verification Unit Tests` and `Verification Changed Code Coverage`, with
+separately selectable `github-actions-combined-unit-tests` and
+`github-actions-combined-changed-code-coverage` providers. The enable variable
+is `PROOF_COMBINED_TEST_VERIFICATION=toolkit-source-v1`. It does not modify required
+GitHub checks. A consuming application needs its own command adapter; copying
+this source-only example does not prove its tests or coverage.
