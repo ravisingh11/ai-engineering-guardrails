@@ -128,6 +128,29 @@ class CheckpointDispatchTests(CliFixture):
         self.assertEqual(run.call_args.kwargs["cwd"], self.target)
         self.assertFalse((self.target / ".proof").exists())
 
+    def test_graph_and_new_read_only_commands_dispatch_to_distribution_helpers(self):
+        with patch.object(cli, "run_python", return_value=subprocess.CompletedProcess([], 1)) as run:
+            code, _, _ = run_cli("checkpoint", "plan", "--target", str(self.target), "--graph", "--base-ref", "origin/main", "--json")
+        self.assertEqual(code, 1)
+        self.assertIn("--graph", run.call_args.args[1])
+        self.assertIn("origin/main", run.call_args.args[1])
+        for action in ("plan", "start", "attest", "refresh"):
+            with patch.object(cli, "run_python", return_value=subprocess.CompletedProcess([], 2)) as run:
+                code, _, _ = run_cli("task", action, "--target", str(self.target), "--manifest", "recipe.json", "--state", "state.json", "--attestation", "attestation.json", "--json")
+            self.assertEqual(code, 2)
+            self.assertEqual(run.call_args.args[0], ROOT / "tooling/task_recipe.py")
+            self.assertEqual(run.call_args.args[1][0], action)
+            self.assertIn(str(Path("recipe.json").absolute()), run.call_args.args[1])
+            self.assertIn(str(Path("state.json").absolute()), run.call_args.args[1])
+        with patch.object(cli, "run_python", return_value=subprocess.CompletedProcess([], 0)) as run:
+            code, _, _ = run_cli("telemetry", "--target", str(self.target), "--input", "timings.json", "--output", "summary.md", "--subject-type", "git-commit", "--revision", "a" * 40, "--format", "markdown")
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_args.args[0], ROOT / "tooling/execution_telemetry.py")
+        self.assertIn(str(Path("timings.json").absolute()), run.call_args.args[1])
+        self.assertIn(str(Path("summary.md").absolute()), run.call_args.args[1])
+        self.assertIn("markdown", run.call_args.args[1])
+        self.assertEqual(run.call_args.kwargs["cwd"], self.target)
+
     def test_checkpoint_keeps_symlink_components_visible_to_destination_validation(self):
         link = self.root / "linked"
         link.symlink_to(self.target, target_is_directory=True)

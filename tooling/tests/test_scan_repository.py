@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,19 @@ def scope_result() -> dict:
                        "max_changed_lines": 500, "max_added_lines_per_file": 150},
     }
 
+
+
+ALL_LOCAL_SELECTIONS = {
+    control: {"mode": "advisory", "authoritative": provider, "supplemental": []}
+    for control, provider in (
+        ("repository-validation", "repository-validator"), ("documentation-validation", "repository-validator"),
+        ("repository-ground-truth", "repository-validator"), ("change-scope", "repository-change-scope"),
+        ("build", "repository-build"), ("unit-tests", "repository-unit-tests"),
+        ("changed-code-coverage", "repository-changed-code-coverage"), ("format-and-lint", "repository-format-and-lint"),
+        ("migration-validation", "repository-migration-validation"), ("custom-static-analysis", "semgrep-ce"),
+        ("secret-detection", "gitleaks"),
+    )
+}
 
 class RuntimeResolutionTests(unittest.TestCase):
     def test_installed_runtime_wins_over_consumer_application_package(self) -> None:
@@ -273,7 +288,7 @@ class LocalEvidenceTests(unittest.TestCase):
 
             with mock.patch.object(MODULE, "local_binding", return_value=("abc123", None)), mock.patch.object(MODULE, "exact_local_revision", return_value=("base123", None)), mock.patch.object(MODULE, "run", side_effect=[(0, "repository ok"), (0, "docs ok"), (0, "ground truth ok"), (0, scope_payload)]):
                 with mock.patch.object(MODULE, "load", return_value=scope_result()), mock.patch.object(MODULE, "producer_module", return_value=producer):
-                    evidence = MODULE.local_evidence(target, "abc123", "HEAD~1")
+                    evidence = MODULE.local_evidence(target, "abc123", "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
 
             for control_id in ("repository-validation", "documentation-validation", "repository-ground-truth"):
                 self.assertEqual(set(evidence["results"][control_id]), {"repository-validator"})
@@ -308,7 +323,7 @@ class LocalEvidenceTests(unittest.TestCase):
                 mock.patch.object(MODULE, "load", return_value=scope),
                 mock.patch.object(MODULE, "producer_module", return_value=self.producer()),
             ):
-                evidence = MODULE.local_evidence(target, "abc123", "HEAD~1")
+                evidence = MODULE.local_evidence(target, "abc123", "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
             record = evidence["results"]["change-scope"]["repository-change-scope"]
             self.assertEqual(record["status"], "passed")
             self.assertEqual(record["evidence"], [json.dumps(scope["metrics"], sort_keys=True)])
@@ -322,7 +337,7 @@ class LocalEvidenceTests(unittest.TestCase):
             head = self.commit(target, "application change")
 
             with mock.patch.object(MODULE, "producer_module", return_value=self.producer()):
-                evidence = MODULE.local_evidence(target, head, "HEAD~1")
+                evidence = MODULE.local_evidence(target, head, "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
 
             documentation = evidence["results"]["documentation-validation"]["repository-validator"]
             self.assertEqual(documentation["status"], "failed")
@@ -337,7 +352,7 @@ class LocalEvidenceTests(unittest.TestCase):
             head = self.commit(target, "documented application change")
 
             with mock.patch.object(MODULE, "producer_module", return_value=self.producer()):
-                evidence = MODULE.local_evidence(target, head, "HEAD~1")
+                evidence = MODULE.local_evidence(target, head, "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
 
             documentation = evidence["results"]["documentation-validation"]["repository-validator"]
             self.assertEqual(documentation["status"], "passed")
@@ -409,7 +424,7 @@ class LocalEvidenceTests(unittest.TestCase):
             target = Path(directory)
             self.initialize_repository(target)
 
-            evidence = MODULE.local_evidence(target, "f" * 40, "HEAD~1")
+            evidence = MODULE.local_evidence(target, "f" * 40, "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
 
             statuses = [
                 provider_result["status"]
@@ -425,7 +440,7 @@ class LocalEvidenceTests(unittest.TestCase):
             revision = self.initialize_repository(target)
             (target / "README.md").write_text("dirty\n", encoding="utf-8")
 
-            evidence = MODULE.local_evidence(target, revision, "HEAD~1")
+            evidence = MODULE.local_evidence(target, revision, "HEAD~1", selected=ALL_LOCAL_SELECTIONS)
 
             statuses = [
                 provider_result["status"]
@@ -434,6 +449,62 @@ class LocalEvidenceTests(unittest.TestCase):
             ]
             self.assertEqual(set(statuses), {"not_run"})
             self.assertIn("clean worktree", next(iter(evidence["results"]["repository-validation"].values()))["reason"])
+
+
+class SelectionExecutionTests(unittest.TestCase):
+    def test_unselected_setup_commands_and_scanners_never_execute_with_positive_sentinel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "repo"
+            target.mkdir()
+            subprocess.run(["git", "init", "-q", str(target)], check=True)
+            subprocess.run(["git", "-C", str(target), "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "fixture"], check=True)
+            head = subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()
+            setup, command = Path(directory) / "setup", Path(directory) / "command"
+            environment = {"PROOF_SETUP_COMMAND": "touch " + shlex.quote(str(setup)),
+                           "PROOF_BUILD_COMMAND": "touch " + shlex.quote(str(command)) + "; exit 7"}
+            producer = MODULE.producer_module()
+            with mock.patch.dict(os.environ, environment), mock.patch.object(MODULE, "producer_module", return_value=producer), mock.patch.object(producer, "semgrep_result", side_effect=AssertionError("unselected scanner")), mock.patch.object(producer, "gitleaks_result", side_effect=AssertionError("unselected scanner")):
+                # Empty policy, different authority, and explicit inactivity all must
+                # gate before the shared setup and command resolver are invoked.
+                for selection in ({}, {"build": {"mode": "advisory", "authoritative": "other", "supplemental": []}},
+                                  {"build": {"mode": "not_activated", "authoritative": "repository-build", "supplemental": []}}):
+                    value = MODULE.local_evidence(target, head, "HEAD", selected=selection)
+                    self.assertEqual(value["results"], {})
+                    self.assertFalse(setup.exists())
+                    self.assertFalse(command.exists())
+                # Positive control proves the sentinels really execute when selected.
+                selection = {"build": {"mode": "advisory", "authoritative": "repository-build", "supplemental": []}}
+                value = MODULE.local_evidence(target, head, "HEAD", selected=selection)
+            self.assertTrue(setup.exists())
+            self.assertTrue(command.exists())
+            self.assertEqual(value["results"]["build"]["repository-build"]["status"], "failed")
+            self.assertEqual(value["subject"], {"type": "git-commit", "revision": head})
+            self.assertEqual(set(value["results"]), {"build"})
+
+    def test_unselected_validators_never_execute_and_supplemental_scanner_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            validators = target / "tooling/validators"
+            validators.mkdir(parents=True)
+            for name in ("validate_repository.py", "validate_documentation.py", "inspect_change_scope.py"):
+                (validators / name).write_text("raise AssertionError('unselected validator')")
+            producer = mock.Mock()
+            producer.COMMAND_PRODUCERS = {}
+            producer.semgrep_result.return_value = result("blocked", "supplemental scanner")
+            selected = {"custom-static-analysis": {"mode": "enforced", "authoritative": "other", "supplemental": ["semgrep-ce"]}}
+            with mock.patch.object(MODULE, "local_binding", return_value=("abc123", None)), mock.patch.object(MODULE, "exact_local_revision", return_value=("base123", None)), mock.patch.object(MODULE, "producer_module", return_value=producer), mock.patch.object(MODULE, "run", side_effect=AssertionError("unselected validator")):
+                value = MODULE.local_evidence(target, "abc123", "HEAD~1", selected=selected)
+            self.assertEqual(value["results"], {"custom-static-analysis": {"semgrep-ce": result("blocked", "supplemental scanner")}})
+            producer.semgrep_result.assert_called_once_with(target)
+            producer.gitleaks_result.assert_not_called()
+
+    def test_unavailable_binding_keeps_only_selected_provider_pairs(self):
+        selected = {"build": {"mode": "advisory", "authoritative": "repository-build", "supplemental": []}}
+        with mock.patch.object(MODULE, "local_binding", return_value=(None, "dirty")), mock.patch.object(MODULE, "producer_module") as producers:
+            value = MODULE.local_evidence(Path("/repo"), "abc123", "HEAD", selected=selected)
+        self.assertEqual(set(value["results"]), {"build"})
+        self.assertEqual(value["results"]["build"]["repository-build"]["status"], "not_run")
+        producers.assert_not_called()
 
 
 class ArtifactPathTests(unittest.TestCase):
@@ -482,6 +553,26 @@ class ScanSubjectContractTests(unittest.TestCase):
             }),
             stderr="",
         )
+
+    def test_default_change_scan_preserves_commit_contract(self):
+        documents = self.documents(["core"], {})
+        subject, selected, _, _ = MODULE.scan_subject_contract(MODULE.evaluator_module(), *documents, "change")
+        self.assertEqual(subject, "git-commit")
+        self.assertIn("unit-tests", selected)
+        self.assertNotIn("pr-metadata", selected)
+
+    def test_main_forwards_only_effective_selection_even_with_all_catalog_display(self):
+        documents = self.documents(["core"], {})
+        documents[0]["overrides"]["change"] = {"build": "enforced", "unit-tests": "not_activated"}
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            argv = [str(SCRIPT), "--target", str(target), "--revision", "abc123", "--all-catalog-controls", "--json"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(MODULE, "load", side_effect=documents), mock.patch.object(MODULE, "local_evidence", return_value=base_evidence()) as local, mock.patch.object(MODULE.subprocess, "run", return_value=self.scorecard_result("git-commit", "abc123")), mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(MODULE.main(), 0)
+            selected = local.call_args.kwargs["selected"]
+            self.assertEqual(selected["build"]["mode"], "enforced")
+            self.assertNotIn("unit-tests", selected)
+            self.assertNotIn("pr-metadata", selected)
 
     def test_release_scan_rejects_policy_with_mixed_git_commit_and_artifact_subjects(self) -> None:
         documents = self.documents(
