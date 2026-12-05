@@ -113,7 +113,15 @@ class MetadataTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         for name in ("change-scope.yml", "proof-scorecard.yml"):
             text = (root / "workflows" / name).read_text()
-            self.assertEqual(text.count("uses: actions/checkout@"), 1)
+            definition = yaml.safe_load(text)
+            expected_ref = "${{ github.workflow_sha }}" if name == "change-scope.yml" else "${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}"
+            expected_jobs = {"scope"} if name == "change-scope.yml" else {"resolve", "scorecard"}
+            self.assertEqual(set(definition["jobs"]), expected_jobs)
+            for job_name, job in definition["jobs"].items():
+                checkouts = [step for step in job["steps"] if "actions/checkout@" in step.get("uses", "")]
+                self.assertEqual(len(checkouts), 1, job_name)
+                self.assertEqual(checkouts[0]["with"]["ref"], expected_ref)
+                self.assertFalse(checkouts[0]["with"]["persist-credentials"])
             self.assertIn("github.workflow_sha", text)
             self.assertNotIn("allow-unsafe-pr-checkout", text)
             self.assertIn("fetch_pr_metadata.py", text)
@@ -128,17 +136,25 @@ class MetadataTests(unittest.TestCase):
         self.assertNotEqual(stale_base, workflow_sha)
         for name in ("change-scope.yml", "proof-scorecard.yml"):
             workflow = yaml.safe_load((root / "workflows" / name).read_text())
-            job = next(iter(workflow["jobs"].values()))
-            checkout = next(step for step in job["steps"] if "uses" in step and "actions/checkout@" in step["uses"])
             expected = "${{ github.workflow_sha }}" if name == "change-scope.yml" else "${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}"
-            self.assertEqual(checkout["with"]["ref"], expected)
+            for job in workflow["jobs"].values():
+                checkout = next(step for step in job["steps"] if "actions/checkout@" in step.get("uses", ""))
+                self.assertEqual(checkout["with"]["ref"], expected)
+            job = workflow["jobs"]["scope" if name == "change-scope.yml" else "scorecard"]
             # For target events both expressions select the workflow commit,
             # even when the payload base predates the installed helper.
             self.assertIn("newly installed helper", self.git("show", f"{workflow_sha}:.proof/fetch_pr_metadata.py"))
             with self.assertRaises(subprocess.CalledProcessError):
                 self.git("show", f"{stale_base}:.proof/fetch_pr_metadata.py")
             fetch = next(step for step in job["steps"] if step.get("name") == "Fetch candidate metadata without checkout")
-            self.assertEqual(fetch["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha || github.sha }}")
+            if name == "change-scope.yml":
+                self.assertEqual(fetch["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha || github.sha }}")
+            else:
+                self.assertEqual(fetch["env"]["BASE_SHA"], "${{ steps.context.outputs.base_sha }}")
+                context = next(step for step in job["steps"] if step.get("id") == "context")
+                self.assertIn(".proof-trusted/.proof/github_evidence.py scorecard-context", context["run"])
+                self.assertEqual(context["env"]["PR_NUMBER"], "${{ matrix.number }}")
+                self.assertIn("--providers .proof-trusted/.proof/providers.yaml", context["run"])
             triggers = workflow.get("on", workflow.get(True))
             self.assertIn("edited", triggers["pull_request_target"]["types"])
 
