@@ -886,6 +886,102 @@ class ReconcilerTests(unittest.TestCase):
             MODULE.GitHubClient("")
 
 
+class CompletionPublicationTests(unittest.TestCase):
+    def test_version_three_binding_requires_completion_identity_and_current_open_base(self) -> None:
+        card_run = MODULE.validate_run(run(event="workflow_run"), REPOSITORY, DEFAULT_BRANCH)
+        pr = pull_request(state="open", base={**pull_request()["base"], "sha": BASE_SHA})
+        binding = source_binding(version=3, runtime_sha=BASE_SHA, event="workflow_run", completion={"id": 11, "run_attempt": 2})
+        MODULE.validate_source_binding(binding, card_run, pr, REPOSITORY, DEFAULT_BRANCH, HEAD_SHA, lambda _: True)
+        invalid = [source_binding(event="workflow_run"), {**binding, "completion": {}},
+                   {**binding, "completion": {"id": True, "run_attempt": 2}},
+                   {**binding, "completion": {"id": 11, "run_attempt": 2, "extra": True}}]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                MODULE.validate_source_binding(value, card_run, pr, REPOSITORY, DEFAULT_BRANCH, HEAD_SHA, lambda _: True)
+        for current in ({**pr, "state": "closed"}, {**pr, "base": {**pr["base"], "sha": "c" * 40}}):
+            with self.assertRaises(ValueError):
+                MODULE.validate_source_binding(binding, card_run, current, REPOSITORY, DEFAULT_BRANCH, HEAD_SHA, lambda _: True)
+        with self.assertRaises(ValueError):
+            MODULE.validate_source_binding(binding, run(), pr, REPOSITORY, DEFAULT_BRANCH, HEAD_SHA, lambda _: True)
+
+    def test_completion_artifact_names_are_attempt_and_pr_bound(self) -> None:
+        card_run = run(event="workflow_run")
+        name = "proof-scorecard-123-2-pr-7"
+        listing = {"total_count": 1, "artifacts": [{"id": 9, "name": name, "expired": False}]}
+        self.assertEqual(MODULE.exact_artifact(listing, card_run, name)["id"], 9)
+        for value in ("proof-scorecard-123-1-pr-7", "proof-scorecard-123-2-pr-0", name + "-extra"):
+            with self.assertRaises(MODULE.CandidateRejected):
+                MODULE.exact_artifact(listing, card_run, value)
+        with self.assertRaises(MODULE.CandidateRejected):
+            MODULE.exact_artifact(listing, run(), name)
+        with self.assertRaises(MODULE.CandidateRejected):
+            MODULE.exact_artifact({"total_count": 2, "artifacts": listing["artifacts"] * 2}, card_run, name)
+
+    def test_publisher_independently_revalidates_completion_source_and_current_card(self) -> None:
+        for mutation in ("none", "overall-failure", "source-rerun", "card-rerun", "card-running", "pr-moved", "source-unselected", "bad-listing", "no-artifacts", "ineligible-card", "api-error"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                subprocess.run(["git", "init", "-q", str(root)], check=True)
+                subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "fixture"], check=True)
+                revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+                runtime = root / ".proof"; runtime.mkdir()
+                (runtime / "github_evidence.py").write_bytes((ROOT / "tooling/github_evidence.py").read_bytes())
+                providers = {"providers": {"unit": {"checks": {"unit-tests": {"workflow": "Unit Tests", "workflow_path": ".github/workflows/unit-tests.yml"}}}}, "selections": {"unit-tests": {"authoritative": "unit", "supplemental": []}}}
+                if mutation == "source-unselected":
+                    providers["selections"] = {}
+                (runtime / "providers.yaml").write_text(json.dumps(providers))
+                pr = pull_request(state="open", head={"sha": revision}, base={**pull_request()["base"], "sha": revision})
+                source_run = {"id": 11, "run_attempt": 2, "name": "Unit Tests", "path": ".github/workflows/unit-tests.yml", "event": "pull_request", "status": "completed", "head_sha": revision, "repository": {"full_name": REPOSITORY}, "pull_requests": [pr]}
+                card_run = run(event="workflow_run", status="completed", conclusion="failure" if mutation == "overall-failure" else "success")
+                binding = source_binding(version=3, runtime_sha=revision, head_sha=revision, base_sha=revision, event="workflow_run", completion={"id": 11, "run_attempt": 2})
+                calls = []
+
+                class Client:
+                    def json(self, url):
+                        calls.append(url)
+                        if url == f"https://api.github.com/repos/{REPOSITORY}":
+                            return {"default_branch": DEFAULT_BRANCH, "visibility": "public"}
+                        if "/actions/workflows/" in url:
+                            return {"workflow_runs": [{**card_run, "conclusion": "cancelled"} if mutation == "ineligible-card" else card_run]}
+                        if "/artifacts?" in url:
+                            if mutation == "bad-listing":
+                                return {"total_count": 4, "artifacts": []}
+                            artifacts = [{"id": 8, "name": "proof-scorecard-123-2-pr-8", "expired": False}, {"id": 7, "name": "proof-scorecard-123-2-pr-7", "expired": False}]
+                            return {"total_count": 0, "artifacts": []} if mutation == "no-artifacts" else {"total_count": 2, "artifacts": artifacts}
+                        if url.endswith("/pulls/8"):
+                            return {**pr, "number": 8, "state": "closed"}
+                        if url.endswith("/pulls/7"):
+                            return {**pr, "base": {**pr["base"], "sha": "c" * 40}} if mutation == "pr-moved" else pr
+                        if url.endswith("/actions/runs/11"):
+                            if mutation == "api-error":
+                                raise HTTPError(url, 500, "down", {}, None)
+                            return {**source_run, "run_attempt": 3} if mutation == "source-rerun" else source_run
+                        if url.endswith("/actions/runs/123"):
+                            if mutation == "card-rerun":
+                                return {**card_run, "run_attempt": 3}
+                            if mutation == "card-running":
+                                return {**card_run, "status": "in_progress"}
+                            return card_run
+                        raise AssertionError(url)
+
+                    def artifact(self, repository, artifact_id):
+                        return valid_archive(binding={**binding, "pull_request_number": artifact_id}, revision=revision)
+
+                output = root / "site"
+                if mutation in {"none", "overall-failure"}:
+                    selected, _, publish = MODULE.reconcile(REPOSITORY, "token", root, ROOT / "tooling/render_scorecard_badge.py", output, client=Client(), published_loader=lambda _: None)
+                    self.assertTrue(publish)
+                    self.assertEqual(selected["run"]["event"], "workflow_run")
+                    self.assertEqual(json.loads((output / "scorecard.json").read_text())["snapshot_identity"]["pull_request_number"], 7)
+                    self.assertIn(f"https://api.github.com/repos/{REPOSITORY}/actions/runs/11", calls)
+                    self.assertIn(f"https://api.github.com/repos/{REPOSITORY}/actions/runs/123", calls)
+                else:
+                    exception = HTTPError if mutation == "api-error" else ValueError
+                    with self.assertRaises(exception):
+                        MODULE.reconcile(REPOSITORY, "token", root, ROOT / "tooling/render_scorecard_badge.py", output, client=Client(), published_loader=lambda _: None)
+                    self.assertFalse(output.exists())
+
+
 class HttpDiagnosticsTests(unittest.TestCase):
     def test_recursion_failure_preserves_original_http_error(self):
         failure = HTTPError("https://api.github.com/repos/o/r", 404, "sensitive reason", {},

@@ -591,6 +591,58 @@ class GitHubEvidenceV2Tests(unittest.TestCase):
         self.assertEqual(enumerate_checks.call_count, 6)
         self.assertEqual(evidence["results"]["build"]["github-build"]["status"], "not_run")
 
+    def test_diff_producers_require_original_current_comparison_for_separate_and_combined_workflows(self) -> None:
+        for check_name, workflow, path in (
+            ("Changed Code Coverage", "Changed Code Coverage", ".github/workflows/changed-code-coverage.yml"),
+            ("Verification Changed Code Coverage", "Test Verification", ".github/workflows/test-verification.yml"),
+            ("Validate / docs", "Validate", ".github/workflows/repository-validation.yml"),
+            ("Dependency Review", "Dependency Review", ".github/workflows/dependency-review.yml"),
+        ):
+            contract = {"check_name": check_name, "workflow": workflow, "workflow_path": path,
+                        "control_ids": ["documentation-validation" if workflow == "Validate" else
+                                        "dependency-change-review" if workflow == "Dependency Review" else "changed-code-coverage"]}
+            source = {"id": 201, "name": workflow, "path": path, "event": "pull_request", "head_sha": "abc123",
+                      "check_suite_id": 10201, "pull_requests": [{"number": 17, "head": {"sha": "abc123"}, "base": {"sha": "base456"}}]}
+            for base, association in (("base456", source["pull_requests"]), ("base789", source["pull_requests"]),
+                                      ("base456", []), ("base456", [{"head": {"sha": "abc123"}, "base": None}])):
+                with self.subTest(workflow=workflow, base=base, association=association), \
+                        patch.object(MODULE, "_request", return_value={**source, "pull_requests": association}), \
+                        patch.object(MODULE, "trusted_paths_match_trusted_base", return_value=True):
+                    result = MODULE.proven_check_evidence(
+                        "owner/repo", "abc123", "token", contract, check_run(check_name, 201), "Coverage",
+                        trusted_base_revision=base, pull_request_number=17,
+                    )
+                self.assertEqual(result["status"], "passed" if base == "base456" and association == source["pull_requests"] else "not_run")
+            # A source-only unit result keeps its original commit identity when
+            # base changes, and is not relabeled as a new integration result.
+            with patch.object(MODULE, "_request", return_value=source), \
+                    patch.object(MODULE, "trusted_paths_match_trusted_base", return_value=True):
+                unit = MODULE.proven_check_evidence(
+                    "owner/repo", "abc123", "token", {**contract, "control_ids": ["unit-tests"]},
+                    check_run(check_name, 201), "Unit Tests", trusted_base_revision="base789",
+                )
+            self.assertEqual(unit["status"], "passed")
+
+    def test_unfinished_check_cannot_pass_with_a_stale_success_conclusion(self) -> None:
+        for status in ("queued", "in_progress", None):
+            with self.subTest(status=status):
+                result = MODULE.check_run_evidence("build", "Build", check_run("Build", 201, status=status))
+                self.assertEqual(result["status"], "not_run")
+                self.assertIn("in_progress", result["reason"])
+                self.assertNotIn("check_execution", result)
+
+    def test_short_collection_never_sleeps_past_remaining_budget(self) -> None:
+        policy, profiles, catalog, providers = contracts()
+        with patch.object(MODULE, "enumerate_check_runs", return_value=[]), \
+                patch.object(MODULE.time, "monotonic", side_effect=[0, 26, 30]), \
+                patch.object(MODULE.time, "sleep") as sleep:
+            evidence = MODULE.collect_checks(
+                "owner/repo", "abc123", "token", policy, profiles, catalog, providers,
+                "change", wait_seconds=30,
+            )
+        sleep.assert_called_once_with(4)
+        self.assertEqual(evidence["results"]["build"]["github-build"]["status"], "not_run")
+
     def test_duplicate_matching_check_name_is_not_run(self) -> None:
         payload = {"check_runs": [
             check_run("Build", 301, check_id=9, conclusion="failure", created_at="2026-08-28T13:00:00Z"),
@@ -2000,7 +2052,6 @@ class CheckExecutionMetadataTests(unittest.TestCase):
             {"completed_at": "2026-09-26T11:00:00Z"},
             {"started_at": "2026-09-26T12:00:00"},
             {"completed_at": "2026-09-31T12:00:00Z"},
-            {"status": "in_progress"},
         ):
             with self.subTest(overrides=overrides):
                 result = MODULE.check_run_evidence("build", "Build", {**self.check(), **overrides})

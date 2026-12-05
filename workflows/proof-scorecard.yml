@@ -7,10 +7,31 @@ on:
   pull_request_review:
     types: [submitted, dismissed]
   workflow_dispatch:
-
-concurrency:
-  group: proof-scorecard-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  workflow_run:
+    # Scheduling signals only. The trusted resolver also checks exact provider paths.
+    workflows:
+      - AI PR Review
+      - Build
+      - Changed Code Coverage
+      - CodeQL
+      - Dependabot Verification
+      - Dependency Review
+      - FOSSA
+      - Format and Lint
+      - Gitleaks
+      - Migration Validation
+      - PR Metadata
+      - PR Size / Files & LOC
+      - QA
+      - Secret Scan
+      - Semgrep CE
+      - Snyk
+      - SonarQube
+      - Trivy
+      - Unit Tests
+      - Test Verification
+      - Validate
+    types: [completed]
 
 permissions:
   actions: read
@@ -21,10 +42,39 @@ permissions:
   attestations: read
 
 jobs:
+  resolve:
+    name: Resolve scorecard targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      has_targets: ${{ steps.targets.outputs.has_targets }}
+    steps:
+      - name: Check out trusted resolver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}
+          persist-credentials: false
+      - name: Resolve current PR targets from GitHub metadata
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .proof/github_evidence.py scorecard-targets \
+            --event "${GITHUB_EVENT_PATH}" \
+            --github-output "${GITHUB_OUTPUT}"
   scorecard:
     name: Proof Scorecard
+    needs: resolve
+    if: ${{ needs.resolve.outputs.has_targets == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    concurrency:
+      group: proof-scorecard-${{ github.repository }}-${{ matrix.number || github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 8
     steps:
       - name: Check out trusted Proof runtime
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -32,6 +82,21 @@ jobs:
           ref: ${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}
           path: .proof-trusted
           persist-credentials: false
+      - name: Resolve fresh scorecard context
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.number }}
+          DISPATCH_REVISION: ${{ github.sha }}
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          python3 .proof-trusted/.proof/github_evidence.py scorecard-context \
+            --event "${GITHUB_EVENT_PATH}" \
+            --providers .proof-trusted/.proof/providers.yaml \
+            --pull-request-number "${PR_NUMBER}" \
+            --revision "${DISPATCH_REVISION}" --ref "${DISPATCH_REF}" \
+            --output .artifacts/proof/context.json \
+            --github-output "${GITHUB_OUTPUT}"
       - name: Record trusted runtime revision
         run: |
           runtime_sha="$(git -C .proof-trusted rev-parse HEAD)"
@@ -39,9 +104,9 @@ jobs:
       - name: Fetch candidate metadata without checkout
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          BASE_SHA: ${{ steps.context.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.context.outputs.head_sha }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
         run: |
           python3 .proof-trusted/.proof/fetch_pr_metadata.py \
             --repository-root .proof-candidate-git \
@@ -75,7 +140,7 @@ jobs:
             --list \
             > /dev/null
       - name: Write trusted source binding
-        if: ${{ github.event.pull_request != null }}
+        if: ${{ matrix.number != 0 }}
         env:
           SOURCE_RUN_ID: ${{ github.run_id }}
           SOURCE_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -89,7 +154,7 @@ jobs:
           import subprocess
           from pathlib import Path
 
-          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          event = json.loads(Path(".artifacts/proof/context.json").read_text(encoding="utf-8"))
           pull_request = event.get("pull_request")
           if not isinstance(pull_request, dict):
               raise SystemExit("trusted source binding requires a pull-request event payload")
@@ -107,7 +172,7 @@ jobs:
           if not isinstance(base_sha, str) or re.fullmatch(r"[0-9a-f]{40}", base_sha) is None:
               raise SystemExit("pull-request base SHA is invalid")
           source = {
-              "version": 2,
+              "version": 3 if "completion" in event else 2,
               "runtime_sha": subprocess.check_output(["git", "-C", ".proof-trusted", "rev-parse", "HEAD"], text=True).strip(),
               "run_id": int(os.environ["SOURCE_RUN_ID"]),
               "run_attempt": int(os.environ["SOURCE_RUN_ATTEMPT"]),
@@ -119,6 +184,8 @@ jobs:
               "base_branch": base.get("ref"),
               "base_sha": base_sha,
           }
+          if "completion" in event:
+              source["completion"] = event["completion"]
           if type(source["pull_request_number"]) is not int or source["pull_request_number"] <= 0:
               raise SystemExit("pull-request number is invalid")
           Path(".artifacts/proof/source.json").write_text(
@@ -130,10 +197,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROOF_CODEQL_CONFIGURATION_TOKEN: ${{ secrets.PROOF_CODEQL_CONFIGURATION_TOKEN }}
-          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-          TRUSTED_BASE_REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
-          TRUSTED_WORKFLOW_REF: ${{ github.event.pull_request.base.ref && format('refs/heads/{0}', github.event.pull_request.base.ref) || github.ref }}
-          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number || '' }}
+          REVISION: ${{ steps.context.outputs.head_sha }}
+          TRUSTED_BASE_REVISION: ${{ steps.context.outputs.base_sha }}
+          TRUSTED_WORKFLOW_REF: ${{ steps.context.outputs.workflow_ref }}
+          PULL_REQUEST_NUMBER: ${{ steps.context.outputs.pr_number }}
           SNYK_CODE_ENABLED: ${{ vars.SNYK_CODE_ENABLED }}
           SNYK_OPEN_SOURCE_ENABLED: ${{ vars.SNYK_OPEN_SOURCE_ENABLED }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
@@ -147,9 +214,9 @@ jobs:
           EVIDENCE_JSON=".artifacts/proof/evidence-${PROOF_TIMESTAMP}.json"
           # Disabled optional jobs will not publish checks. Keep their missing
           # evidence, but do not spend the collection budget waiting for absence.
-          # Manual QA and native reviews are sampled now; later PR review events
-          # refresh the scorecard without reserving a runner for absent reviews.
-          collector_args=(--wait-seconds 1800
+          # Sample a short bounded window. Trusted producer completion and PR
+          # review events refresh missing/pending results without a long-lived runner.
+          collector_args=(--wait-seconds 30
             --no-wait-provider qa-bootstrap-workflow
             --provider-activation qa-bootstrap-workflow=awaiting_manual_run
             --no-wait-provider codex-github-review)
@@ -193,13 +260,13 @@ jobs:
             --output "${EVIDENCE_JSON}"
           cp "${EVIDENCE_JSON}" .artifacts/proof/evidence.json
       - name: Collect optional artifact and verification-environment evidence
-        if: ${{ github.event.pull_request != null && vars.PROOF_LIFECYCLE_ENABLED == 'true' && vars.PROOF_SCORECARD_STAGE == 'lifecycle' }}
+        if: ${{ matrix.number != 0 && vars.PROOF_LIFECYCLE_ENABLED == 'true' && vars.PROOF_SCORECARD_STAGE == 'lifecycle' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          REVISION: ${{ steps.context.outputs.head_sha }}
+          BASE_REVISION: ${{ steps.context.outputs.base_sha }}
+          TRUSTED_WORKFLOW_REF: ${{ steps.context.outputs.workflow_ref }}
+          PULL_REQUEST_NUMBER: ${{ steps.context.outputs.pr_number }}
         run: |
           set -euo pipefail
           collector=.proof-trusted/.proof/collect_lifecycle_evidence.py
@@ -214,13 +281,13 @@ jobs:
             --pull-request-number "${PULL_REQUEST_NUMBER}" \
             --revision "${REVISION}" \
             --trusted-base-revision "${BASE_REVISION}" \
-            --trusted-workflow-ref "refs/heads/${BASE_REF}" \
+            --trusted-workflow-ref "${TRUSTED_WORKFLOW_REF}" \
             --providers .proof-trusted/.proof/providers.yaml \
             --config .proof-trusted/.proof/lifecycle.json \
             --output-dir .artifacts/proof/lifecycle
           echo 'PROOF_LIFECYCLE_EVIDENCE=.artifacts/proof/lifecycle/lifecycle-companions.json' >> "${GITHUB_ENV}"
       - name: Evaluate pull-request metadata
-        if: ${{ github.event.pull_request != null }}
+        if: ${{ matrix.number != 0 }}
         run: |
           set -euo pipefail
           # PR title and body live on the pull-request subject, which a commit
@@ -236,7 +303,7 @@ jobs:
           revision=""
           if [ -f "${validator}" ] && [ -f "${config}" ] && \
             revision="$(python3 "${validator}" \
-              --event "${GITHUB_EVENT_PATH}" \
+              --event .artifacts/proof/context.json \
               --config "${config}" \
               --output "${evidence}")"
           then
@@ -247,9 +314,16 @@ jobs:
             rm -f "${evidence}"
           fi
           echo "PROOF_PULL_REQUEST_REVISION=${revision}" >> "${GITHUB_ENV}"
+      - name: Reject context changed during collection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .proof-trusted/.proof/github_evidence.py scorecard-current \
+            --event .artifacts/proof/context.json \
+            --providers .proof-trusted/.proof/providers.yaml
       - name: Render scorecard
         env:
-          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          REVISION: ${{ steps.context.outputs.head_sha }}
         run: |
           set -euo pipefail
           pull_request_args=()
@@ -301,7 +375,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: proof-scorecard-${{ github.run_id }}-${{ github.run_attempt }}
+          name: proof-scorecard-${{ github.run_id }}-${{ github.run_attempt }}${{ github.event_name == 'workflow_run' && format('-pr-{0}', matrix.number) || '' }}
           path: |
             .artifacts/proof/source.json
             .artifacts/proof/scorecard-*.json

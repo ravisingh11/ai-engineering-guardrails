@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import importlib.util
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 WORKFLOW_NAME = "Proof Scorecard"
 WORKFLOW_FILE = ".github/workflows/proof-scorecard.yml"
-VALID_EVENTS = {"pull_request_target", "pull_request_review"}
+VALID_EVENTS = {"pull_request_target", "pull_request_review", "workflow_run"}
 VALID_CONCLUSIONS = {"success", "failure"}
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -256,13 +257,15 @@ def validate_source_binding(
         "base_branch",
         "base_sha",
     }
-    if isinstance(source, dict) and source.get("version") == 2:
+    if isinstance(source, dict) and source.get("version") in {2, 3}:
         expected_keys.add("runtime_sha")
+    if isinstance(source, dict) and source.get("version") == 3:
+        expected_keys.add("completion")
     if not isinstance(source, dict) or set(source) != expected_keys:
         raise ValueError("source binding fields are incomplete or ambiguous")
-    if type(source.get("version")) is not int or source.get("version") not in {1, 2}:
-        raise ValueError("source binding version must be 1 or 2")
-    if source["version"] == 2:
+    if type(source.get("version")) is not int or source.get("version") not in {1, 2, 3}:
+        raise ValueError("source binding version must be 1, 2 or 3")
+    if source["version"] in {2, 3}:
         runtime = source["runtime_sha"]
         if not isinstance(runtime, str) or not SHA_PATTERN.fullmatch(runtime) or not ancestry_checker(runtime):
             raise ValueError("source runtime SHA is not a trusted default-branch ancestor")
@@ -273,6 +276,15 @@ def validate_source_binding(
         or type(source.get("run_attempt")) is not int
     ):
         raise ValueError("source binding run attempt does not match")
+    if run["event"] == "workflow_run":
+        if source["version"] != 3 or not isinstance(source.get("completion"), dict) or set(source["completion"]) != {"id", "run_attempt"}:
+            raise ValueError("completion scorecard requires a version 3 source binding")
+        for field in ("id", "run_attempt"):
+            _integer(source["completion"][field], "completion." + field, positive=True)
+        if pull_request.get("state") != "open" or pull_request.get("base", {}).get("sha") != source.get("base_sha"):
+            raise ValueError("completion scorecard no longer matches the open PR base")
+    elif source["version"] == 3:
+        raise ValueError("completion source binding requires a workflow_run event")
     if source.get("event") != run["event"]:
         raise ValueError("source binding event does not match")
     if (
@@ -450,7 +462,7 @@ def download_artifact(
     return content
 
 
-def exact_artifact(listing: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+def exact_artifact(listing: dict[str, Any], run: dict[str, Any], artifact_name: str | None = None) -> dict[str, Any]:
     if not isinstance(listing, dict):
         raise APIResponseError("artifact listing must be an object")
     artifacts = listing.get("artifacts")
@@ -463,6 +475,10 @@ def exact_artifact(listing: dict[str, Any], run: dict[str, Any]) -> dict[str, An
     ):
         raise APIResponseError("artifact listing is incomplete or malformed")
     expected = f"proof-scorecard-{run['id']}-{run['run_attempt']}"
+    if artifact_name is not None:
+        if run["event"] != "workflow_run" or re.fullmatch(re.escape(expected) + r"-pr-[1-9][0-9]*", artifact_name) is None:
+            raise CandidateRejected("invalid completion scorecard artifact name")
+        expected = artifact_name
     matching = [
         item
         for item in artifacts
@@ -714,7 +730,7 @@ def reconcile(
     current = published_tuple(published)
     runs = completed_runs(client, repository)
 
-    def validate(candidate: dict[str, Any]) -> dict[str, Any]:
+    def validate(candidate: dict[str, Any], artifact_name: str | None = None) -> dict[str, Any]:
         def candidate_value(operation: Callable[[], Any]) -> Any:
             try:
                 return operation()
@@ -734,7 +750,7 @@ def reconcile(
                     "source run artifact listing is unavailable"
                 ) from error
             raise
-        artifact = exact_artifact(listing, normalized_run)
+        artifact = exact_artifact(listing, normalized_run, artifact_name)
         try:
             payload = client.artifact(repository, artifact["id"])
         except HTTPError as error:
@@ -820,7 +836,32 @@ def reconcile(
                     ancestor,
                 )
             )
-            if normalized_run["conclusion"] == "success":
+            if normalized_run["event"] == "workflow_run":
+                # The publisher independently revalidates the scheduling source,
+                # including the latest attempt and current PR association.
+                helper_path = repository_root / ".proof" / "github_evidence.py"
+                spec = importlib.util.spec_from_file_location("scorecard_completion_source", helper_path)
+                if spec is None or spec.loader is None:
+                    raise TrustedRuntimeError("completion resolver is unavailable")
+                helper = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(helper)
+                providers = _load_object(repository_root / ".proof" / "providers.yaml", "trusted provider configuration")
+                targets = candidate_value(lambda: helper.scorecard_completion_targets(
+                    repository, source["completion"], token, providers, client.json,
+                ))
+                if pull_number not in targets or artifact_name != f"proof-scorecard-{normalized_run['id']}-{normalized_run['run_attempt']}-pr-{pull_number}":
+                    raise CandidateRejected("completion source no longer targets this PR")
+                latest_run = client.json(f"https://api.github.com/repos/{repository}/actions/runs/{normalized_run['id']}")
+                latest_run = candidate_value(lambda: validate_run(latest_run, repository, default_branch))
+                if latest_run["run_attempt"] != normalized_run["run_attempt"] or latest_run.get("status") != "completed":
+                    raise CandidateRejected("scorecard attempt is no longer complete and current")
+                current_pr = validate_pull_request_response(client.json(
+                    f"https://api.github.com/repos/{repository}/pulls/{pull_number}"
+                ))
+                candidate_value(lambda: validate_source_binding(
+                    source, latest_run, current_pr, repository, default_branch, revision, ancestor,
+                ))
+            elif normalized_run["conclusion"] == "success":
                 if (
                     inspected.get("decision") != "allow"
                     or inspected.get("status") == "RED"
@@ -877,8 +918,28 @@ def reconcile(
                 "output_dir": str(output_dir),
             }
 
+    def validate_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+        if candidate.get("event") != "workflow_run":
+            return validate(candidate)
+        try:
+            normalized = validate_run(candidate, repository, default_branch)
+        except ValueError as error:
+            raise CandidateRejected(str(error)) from error
+        listing = client.json(f"https://api.github.com/repos/{repository}/actions/runs/{normalized['id']}/artifacts?per_page=100")
+        if not isinstance(listing, dict) or type(listing.get("total_count")) is not int or not isinstance(listing.get("artifacts"), list) or listing["total_count"] != len(listing["artifacts"]):
+            raise APIResponseError("completion artifact listing is incomplete")
+        prefix = f"proof-scorecard-{normalized['id']}-{normalized['run_attempt']}-pr-"
+        names = [item.get("name") for item in listing["artifacts"] if isinstance(item, dict) and isinstance(item.get("name"), str) and re.fullmatch(re.escape(prefix) + r"[1-9][0-9]*", item["name"])]
+        rejected_artifacts = []
+        for name in sorted(set(names), key=lambda value: int(value.rsplit("-", 1)[1]), reverse=True):
+            try:
+                return validate(candidate, name)
+            except CandidateRejected as error:
+                rejected_artifacts.append(str(error))
+        raise CandidateRejected("no current completion scorecard artifact: " + "; ".join(rejected_artifacts))
+
     try:
-        selected, rejected = select_candidate(runs, current, validate, allow_fallback=not private_pages)
+        selected, rejected = select_candidate(runs, current, validate_candidate, allow_fallback=not private_pages)
     except StalePublication as error:
         return None, [str(error)], False
     candidate_tuple = run_tuple(selected["run"])
