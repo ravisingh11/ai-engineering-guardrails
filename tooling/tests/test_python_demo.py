@@ -42,17 +42,16 @@ def run(
 
 
 def assert_equal_trees(test: unittest.TestCase, installed: Path, source: Path) -> None:
-    installed_files = {
-        path.relative_to(installed): path.read_bytes()
-        for path in installed.rglob("*")
-        if path.is_file()
-    }
-    source_files = {
-        path.relative_to(source): path.read_bytes()
-        for path in source.rglob("*")
-        if path.is_file()
-    }
-    test.assertEqual(installed_files, source_files)
+    def fixture_files(root: Path) -> dict[Path, bytes]:
+        return {
+            path.relative_to(root): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+            and "__pycache__" not in path.relative_to(root).parts
+            and path.suffix != ".pyc"
+        }
+
+    test.assertEqual(fixture_files(installed), fixture_files(source))
 
 
 def load_module(path: Path, name: str) -> ModuleType:
@@ -65,6 +64,29 @@ def load_module(path: Path, name: str) -> ModuleType:
 
 
 class PythonDemoTests(unittest.TestCase):
+    def test_distribution_comparison_preserves_fixture_checks_with_bytecode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            installed = Path(directory) / "installed"
+            source = Path(directory) / "source"
+            installed.mkdir()
+            source.mkdir()
+            for root in (installed, source):
+                (root / "requests.py").write_text("verify = False\n", encoding="utf-8")
+            cache = installed / "__pycache__"
+            cache.mkdir()
+            (cache / "requests.cpython-314.pyc").write_bytes(b"runtime bytecode")
+            (installed / "legacy.pyc").write_bytes(b"legacy runtime bytecode")
+            assert_equal_trees(self, installed, source)
+
+            (installed / "requests.py").write_text("verify = True\n", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                assert_equal_trees(self, installed, source)
+
+            (installed / "requests.py").write_bytes((source / "requests.py").read_bytes())
+            (installed / "unexpected.txt").write_text("extra fixture\n", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                assert_equal_trees(self, installed, source)
+
     def archived_demo(self, directory: str) -> Path:
         temporary_root = Path(directory)
         staging = temporary_root / "staging" / "python-demo"
