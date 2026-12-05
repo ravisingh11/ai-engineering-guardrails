@@ -26,6 +26,8 @@ CONFIG_FILES = {
 }
 # Provider-specific hints supplement (never replace) the provider contracts.
 PROVIDER_HINTS = {
+    "github-actions-combined-unit-tests": ("PROOF_COMBINED_TEST_VERIFICATION", "test-execution.md"),
+    "github-actions-combined-changed-code-coverage": ("PROOF_COMBINED_TEST_VERIFICATION", "test-execution.md"),
     "github-codeql": ("PROOF_CODEQL_LANGUAGES", "providers/codeql.md"),
     "github-codeql-default-setup": (None, "providers/codeql.md"),
     "github-dependency-review": ("PROOF_DEPENDENCY_REVIEW_ENABLED", "proof/control-setup.md"),
@@ -78,10 +80,13 @@ def hints(control: dict, provider_id: str, provider: dict, *, target: Path | Non
     if independent_provenance:
         required_variables.append("PROOF_ARTIFACT_PATH")
         prerequisites.append(".proof/prepare_release_attestation.py")
+    enabled_values = {name: "true" for name in required_variables if name.endswith("_ENABLED")}
+    if provider_id in {"github-actions-combined-unit-tests", "github-actions-combined-changed-code-coverage"}:
+        enabled_values["PROOF_COMBINED_TEST_VERIFICATION"] = "toolkit-source-v1"
     return {
         "guide": f"{GUIDE_URL}#{identifier}", "details": guide,
         "installed_files": prerequisites, "variables": required_variables,
-        "enabled_values": {name: "true" for name in required_variables if name.endswith("_ENABLED")},
+        "enabled_values": enabled_values,
         "credential_names": provider.get("secrets", []), "workflow": workflow,
         "manual": manual,
         "execution": ("Explicit workflow_dispatch with an owned immutable subject and lifecycle configuration."

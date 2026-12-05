@@ -104,7 +104,7 @@ def build(target: Path, checkpoint: str, operation: str, *, base_ref: str,
             prerequisite_id = "prerequisites:" + identifier + ":" + provider_id
             command = identifier in activation.COMMANDS and provider_id == "repository-" + identifier
             nodes.append({"id": prerequisite_id, "kind": "prerequisite", "depends_on": ["configuration"],
-                          "files": prerequisites, "variables": hint["variables"], "credential_names": hint["credential_names"],
+                          "files": prerequisites, "variables": hint["variables"], "enabled_values": hint["enabled_values"], "credential_names": hint["credential_names"],
                           "verification": "not_run", "cost": cost()})
             dependencies = ["subject", prerequisite_id]
             if command:

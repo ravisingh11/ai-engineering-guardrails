@@ -135,6 +135,21 @@ class ExecutionGraphTests(unittest.TestCase):
         self.assertNotIn(".github/workflows/artifact-provenance.yml", old_files)
         self.assertNotIn("PROOF_ARTIFACT_PATH", old_prerequisites["variables"])
 
+    def test_combined_provider_graph_lists_exact_enablement_value(self):
+        path = self.target / ".proof/providers.yaml"
+        document = json.loads(path.read_text())
+        for identifier in ("unit-tests", "changed-code-coverage"):
+            document["selections"][identifier] = {"authoritative": "github-actions-combined-" + identifier, "supplemental": []}
+        path.write_text(json.dumps(document))
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "select combined providers")
+        graph = self.graph(base="HEAD")
+        for identifier in ("unit-tests", "changed-code-coverage"):
+            node = next(n for n in graph["nodes"] if n["id"] == "prerequisites:" + identifier + ":github-actions-combined-" + identifier)
+            self.assertEqual(node["variables"], ["PROOF_COMBINED_TEST_VERIFICATION"])
+            self.assertEqual(node["enabled_values"], {"PROOF_COMBINED_TEST_VERIFICATION": "toolkit-source-v1"})
+            self.assertEqual(node["verification"], "not_run")
+
     def test_dependency_change_review_retains_comparison_range_scope(self):
         graph = self.graph()
         dependency_review = next(n for n in graph["nodes"] if n["id"] == "check:dependency-change-review:github-dependency-review")

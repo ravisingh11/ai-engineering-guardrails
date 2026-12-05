@@ -53,7 +53,7 @@ records:
 | `selection` | Selected and inactive checks with the reason from the base operation/subject contract |
 | Producer `role`, `mode`, `evidence_subject` | Authoritative or supplemental role, original policy mode and required evidence subject |
 | Producer `scope` | Whole repository, comparison range, PR, artifact or environment; command tests keep their complete configured scope |
-| Prerequisite `files`, `variables`, `credential_names` | Declarative requirements and tracked presence in the base; names only, never values or command text |
+| Prerequisite `files`, `variables`, `enabled_values`, `credential_names` | Declarative requirements, exact public enablement values and tracked presence in the base; no credential values or command text |
 | `cost.estimate` | Always `null` until actual measurement is available; no invented savings or duration |
 
 All base-selected applicable producers remain in the graph, including when a

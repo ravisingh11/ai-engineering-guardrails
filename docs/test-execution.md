@@ -131,6 +131,14 @@ legacy producers. Keep every control advisory until representative hosted
 results verify the migration. A workflow file or a local receipt does not prove
 activation, successful collection or enforcement.
 
+After selecting either alternative provider, `doctor --github OWNER/REPO`
+reports `PROOF_COMBINED_TEST_VERIFICATION` as a required repository variable.
+The exact value is `toolkit-source-v1`: missing/unreadable metadata remains
+unverified, and an empty or different value needs action. Local activation
+inspection applies the same exact-value requirement. The read-only checkpoint
+execution graph lists the variable and expected value as prerequisites; neither
+configuration nor graph presence proves that the producer ran.
+
 The toolkit's full repository validation still includes both standalone
 commands by default. An owner may explicitly run the documented single-run
 sequence for local feedback, but must report that exact scope. Hosted adoption,

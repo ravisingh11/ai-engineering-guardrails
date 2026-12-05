@@ -49,6 +49,18 @@ class ActivationIndexTests(unittest.TestCase):
             self.assertEqual(present["workflow"], workflow)
             self.assertIn("PROOF_ARTIFACT_PATH", present["variables"])
 
+    def test_combined_test_provider_hints_require_exact_source_adapter_gate(self):
+        for identifier, provider_id in (("unit-tests", "github-actions-combined-unit-tests"),
+                                        ("changed-code-coverage", "github-actions-combined-changed-code-coverage")):
+            # Keep a provider fixture so hints do not depend on default selection.
+            provider = {"checks": {identifier: {"workflow_path": ".github/workflows/test-verification.yml"}},
+                        "template": "workflows/test-verification.yml", "template_available": True, "secrets": []}
+            hint = activation.hints({"id": identifier}, provider_id, provider)
+            self.assertEqual(hint["variables"], ["PROOF_COMBINED_TEST_VERIFICATION"])
+            self.assertEqual(hint["enabled_values"], {"PROOF_COMBINED_TEST_VERIFICATION": "toolkit-source-v1"})
+            self.assertEqual(hint["details"], "test-execution.md")
+            self.assertIn(".github/workflows/test-verification.yml", hint["installed_files"])
+
     def test_fork_guidance_does_not_offer_unsupported_secret_bypass(self):
         guidance = report.REASON_ACTIONS["credential-withheld"]
         self.assertIn("withheld", guidance)

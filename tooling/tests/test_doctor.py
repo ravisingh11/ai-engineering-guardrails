@@ -558,6 +558,45 @@ class ActivationDiagnosticsTests(unittest.TestCase):
     def activation(self, **kwargs):
         return {row["id"]: row for row in self.report(**kwargs)["activation"]}
 
+    def test_combined_provider_exact_gate_is_visible_locally_and_in_github_metadata(self):
+        selected, providers = {}, {}
+        controls = []
+        for identifier in ("unit-tests", "changed-code-coverage"):
+            provider_id = "github-actions-combined-" + identifier
+            selected[identifier] = {"mode": "advisory", "authoritative": provider_id, "supplemental": []}
+            providers[provider_id] = {"display_name": "Combined fixture", "checks": {identifier: {"workflow_path": ".github/workflows/test-verification.yml"}},
+                                      "template": "workflows/test-verification.yml", "template_available": True, "secrets": []}
+            controls.append({"id": identifier, "name": identifier, "stage": "change", "evidence_subject": "git-commit"})
+        documents = [{}, {}, {"controls": controls}, {"selections": selected}]
+        producer = type("ProducerFixture", (), {"COMMAND_PRODUCERS": {}})()
+        variable = "PROOF_COMBINED_TEST_VERIFICATION"
+        for value, expected in ((None, "unverified"), ("", "action_needed"), ("true", "action_needed"),
+                                ("toolkit-source-v0", "action_needed"), ("toolkit-source-v1", "configured")):
+            with self.subTest(value=value):
+                environment = {} if value is None else {variable: value}
+                local = self.module.activation_rows(self.target, documents, selected, providers, environment, [])
+                self.assertEqual(len(local), 2)
+                for row in local:
+                    self.assertEqual(row["variables"][0]["configured_locally"], expected == "configured")
+                    self.assertFalse(row["evidence"]["verified"])
+
+                def probe(command, target):
+                    self.assertEqual(command[:2], ["gh", "api"])
+                    self.assertIn("GET", command)
+                    if "/actions/variables?" in command[-1]:
+                        items = [] if value is None else [{"name": variable, "value": value}]
+                        return 0, json.dumps([{"variables": items}])
+                    if "/actions/secrets?" in command[-1]:
+                        return 0, json.dumps([{"secrets": []}])
+                    raise AssertionError("Unexpected metadata query")
+
+                with patch.object(self.module, "probe", side_effect=probe):
+                    hosted = self.module.github_setup(self.target, "fixture/repo", selected, providers, producer)
+                row = next(row for row in hosted if row["id"] == "github.variable." + variable)
+                self.assertEqual(row["status"], expected)
+                self.assertIn(variable + "=toolkit-source-v1", row["next_step"])
+                self.assertNotIn("passed", [row["status"] for row in hosted])
+
     def test_all_checks_remain_discoverable_with_selection_and_local_gaps(self):
         rows = self.activation(environment={})
         self.assertEqual(len(rows), 33)
