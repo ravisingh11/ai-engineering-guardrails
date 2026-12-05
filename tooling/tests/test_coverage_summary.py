@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CoverageSummaryTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("coverage"), "coverage package is required")
+    def test_runtime_named_test_execution_is_measured_while_demo_tests_are_excluded(self):
+        script = """
+import coverage, json, runpy
+from pathlib import Path
+root = Path.cwd()
+measurement = coverage.Coverage(config_file=str(root / "tooling/coverage.ini"))
+measurement.start()
+runpy.run_path(str(root / "tooling/test_execution.py"), run_name="runtime_coverage_probe")
+exec(compile("value = True", str(root / "examples/python-demo/test_app.py"), "exec"), {})
+measurement.stop()
+print(json.dumps(sorted(measurement.get_data().measured_files())))
+"""
+        result = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        measured = {Path(path).resolve() for path in json.loads(result.stdout)}
+        self.assertIn((ROOT / "tooling/test_execution.py").resolve(), measured)
+        self.assertNotIn((ROOT / "examples/python-demo/test_app.py").resolve(), measured)
+
     def run_coverage(self, report: str, status: int, *, summary_enabled: bool = True,
                      measurements: bool = False, probe_git: bool = False, test_status: int = 0):
         with tempfile.TemporaryDirectory() as directory:

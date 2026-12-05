@@ -12,6 +12,10 @@ explicit adapter for its own instrumented command, complete test-result report,
 coverage report and scope. Missing consumer configuration remains unavailable;
 copying this example does not establish consumer test or coverage success.
 
+The source coverage configuration includes the production `tooling/test_execution.py`
+adapter. Test exclusions target test directories and the demo's test modules;
+a production module's `test_` prefix does not exempt it from measurement.
+
 ## Local execution
 
 Commit candidate source changes first. The adapter rejects changed tracked
