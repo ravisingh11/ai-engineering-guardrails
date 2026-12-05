@@ -4,8 +4,10 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling"))
@@ -27,6 +29,25 @@ class ActivationIndexTests(unittest.TestCase):
                 hint = activation.hints(control, provider_id, providers["providers"][provider_id])
                 self.assertIn(control["purpose"], guide)
                 self.assertTrue(hint["guide"].endswith("#" + control["id"]))
+
+    def test_declared_snapshot_paths_override_target_without_filesystem_inspection(self):
+        catalog = json.loads((ROOT / "policies/control-catalog.yaml").read_text())
+        providers = json.loads((ROOT / "policies/provider-config.yaml").read_text())
+        control = next(c for c in catalog["controls"] if c["id"] == "artifact-provenance")
+        provider = providers["providers"]["github-artifact-attestations"]
+        workflow = ".github/workflows/artifact-provenance.yml"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            (target / workflow).parent.mkdir(parents=True)
+            (target / workflow).write_text("name: Independent fixture\n")
+            live = activation.hints(control, "github-artifact-attestations", provider, target=target)
+            self.assertEqual(live["workflow"], workflow)
+            with patch.object(Path, "is_file", side_effect=AssertionError("snapshot hints inspected candidate filesystem")):
+                absent = activation.hints(control, "github-artifact-attestations", provider, target=target, installed_paths=set())
+                present = activation.hints(control, "github-artifact-attestations", provider, target=target, installed_paths={workflow})
+            self.assertEqual(absent["workflow"], ".github/workflows/lifecycle-verification.yml")
+            self.assertEqual(present["workflow"], workflow)
+            self.assertIn("PROOF_ARTIFACT_PATH", present["variables"])
 
     def test_fork_guidance_does_not_offer_unsupported_secret_bypass(self):
         guidance = report.REASON_ACTIONS["credential-withheld"]

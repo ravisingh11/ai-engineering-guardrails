@@ -39,8 +39,12 @@ PROVIDER_HINTS = {
 }
 
 
-def hints(control: dict, provider_id: str, provider: dict, *, target: Path | None = None) -> dict:
-    """Return declarative setup guidance for one actual provider selection."""
+def hints(control: dict, provider_id: str, provider: dict, *, target: Path | None = None, installed_paths: set[str] | None = None) -> dict:
+    """Return declarative setup guidance for one actual provider selection.
+
+    Explicit installed_paths describes a caller-owned snapshot and takes
+    precedence over live target inspection, including when the set is empty.
+    """
     identifier = control["id"]
     contract = provider.get("checks", {}).get(identifier, {})
     template = provider.get("template") if provider.get("template_available") else None
@@ -48,7 +52,10 @@ def hints(control: dict, provider_id: str, provider: dict, *, target: Path | Non
     # The same provenance provider supports the independently adoptable release
     # workflow as well as the advanced lifecycle producer. Prefer the installed
     # independent surface without falsely demanding lifecycle adoption.
-    independent_provenance = provider_id == "github-artifact-attestations" and target is not None and (target / ".github/workflows/artifact-provenance.yml").is_file()
+    independent_workflow = ".github/workflows/artifact-provenance.yml"
+    independent_present = (independent_workflow in installed_paths if installed_paths is not None
+                           else target is not None and (target / independent_workflow).is_file())
+    independent_provenance = provider_id == "github-artifact-attestations" and independent_present
     if independent_provenance:
         template, workflow = "workflows/artifact-provenance.yml", ".github/workflows/artifact-provenance.yml"
     variable, guide = PROVIDER_HINTS.get(provider_id, (None, "proof/control-setup.md"))

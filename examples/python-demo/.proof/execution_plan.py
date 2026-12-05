@@ -98,7 +98,7 @@ def build(target: Path, checkpoint: str, operation: str, *, base_ref: str,
         if not selected:
             continue
         for role, provider_id in [("authoritative", selected["authoritative"]), *[("supplemental", p) for p in selected["supplemental"]]]:
-            hint = activation.hints(control, provider_id, providers[provider_id])
+            hint = activation.hints(control, provider_id, providers[provider_id], installed_paths=base_paths)
             node_id = f"check:{identifier}:{provider_id}"
             prerequisites = [{"path": path, "present_in_base": path in base_paths} for path in hint["installed_files"]]
             prerequisite_id = "prerequisites:" + identifier + ":" + provider_id
@@ -114,7 +114,7 @@ def build(target: Path, checkpoint: str, operation: str, *, base_ref: str,
                               "configured_in_base": bool(command_config and command_config.get("setup", "").strip()),
                               "environment_override": "uninspected", "cost": cost()})
                 dependencies.append(setup_id)
-            scope = "comparison-range" if identifier in {"change-scope", "documentation-validation", "changed-code-coverage"} else "repository"
+            scope = "comparison-range" if identifier in {"change-scope", "documentation-validation", "changed-code-coverage", "dependency-change-review"} else "repository"
             if control["evidence_subject"] != "git-commit":
                 scope = control["evidence_subject"]
             nodes.append({"id": node_id, "kind": "producer", "depends_on": dependencies, "check": identifier,

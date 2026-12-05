@@ -108,6 +108,38 @@ class ExecutionGraphTests(unittest.TestCase):
         new_base_graph = self.graph(base="HEAD")
         self.assertNotIn("check:unit-tests:repository-unit-tests", {n["id"] for n in new_base_graph["nodes"]})
 
+    def test_independent_provenance_prerequisites_follow_committed_base_adoption(self):
+        workflow = self.target / ".github/workflows/artifact-provenance.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: Independent provenance fixture\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "adopt independent provenance")
+        adopted = self.git("rev-parse", "HEAD")
+        # A missing candidate workflow cannot remove adoption from the base.
+        workflow.unlink()
+        graph = self.graph(checkpoint="release", base=adopted)
+        prerequisites = next(n for n in graph["nodes"] if n["id"] == "prerequisites:artifact-provenance:github-artifact-attestations")
+        files = {entry["path"] for entry in prerequisites["files"]}
+        self.assertIn(".github/workflows/artifact-provenance.yml", files)
+        self.assertIn(".proof/prepare_release_attestation.py", files)
+        self.assertIn("PROOF_ARTIFACT_PATH", prerequisites["variables"])
+        self.assertNotIn(".github/workflows/lifecycle-verification.yml", files)
+        self.assertNotIn(".proof/lifecycle.json", files)
+        # Candidate-only adoption must not influence an older comparison base.
+        workflow.write_text("name: Candidate-only spoof\n")
+        old_graph = self.graph(checkpoint="release", base=self.base)
+        old_prerequisites = next(n for n in old_graph["nodes"] if n["id"] == prerequisites["id"])
+        old_files = {entry["path"] for entry in old_prerequisites["files"]}
+        self.assertIn(".github/workflows/lifecycle-verification.yml", old_files)
+        self.assertIn(".proof/lifecycle.json", old_files)
+        self.assertNotIn(".github/workflows/artifact-provenance.yml", old_files)
+        self.assertNotIn("PROOF_ARTIFACT_PATH", old_prerequisites["variables"])
+
+    def test_dependency_change_review_retains_comparison_range_scope(self):
+        graph = self.graph()
+        dependency_review = next(n for n in graph["nodes"] if n["id"] == "check:dependency-change-review:github-dependency-review")
+        self.assertEqual(dependency_review["scope"]["kind"], "comparison-range")
+
     def test_invalid_or_missing_base_never_falls_back_to_candidate_contracts(self):
         for base in (None, "missing-base"):
             value = checkpoints.plan(self.target, "pr", graph=True, base_ref=base)

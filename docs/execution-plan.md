@@ -61,7 +61,9 @@ change only touches documentation. Checkpoint placement is a recommendation,
 not a path-based skip. There is no affected-test selector, dependency installation,
 network access, scanner execution, setup execution, or credential inspection.
 `local_scan_supported` identifies an available local adapter; it does not claim
-that a runner exists for the chosen checkpoint. Known prerequisites are a
+that a runner exists for the chosen checkpoint. Provider surface hints follow adoption in the committed
+base, including independent artifact provenance; candidate-only workflow files
+cannot change those prerequisites. Known prerequisites are a
 partial dependency model, not an execution schedule or a passing setup check.
 Shared command setup remains per producer; the graph does not imply reuse.
 
