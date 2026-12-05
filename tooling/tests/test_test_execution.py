@@ -168,6 +168,29 @@ class TestExecutionTests(unittest.TestCase):
         self.assertFalse(self.receipt()["suites"][0]["complete"])
         self.assertEqual(self.invoke("verify").returncode, 2)
 
+    def test_all_skipped_or_expected_failures_cannot_support_either_result(self):
+        for decorator in ('@unittest.skip("fixture")', '@unittest.expectedFailure'):
+            with self.subTest(decorator=decorator):
+                if self.output.exists():
+                    shutil.rmtree(self.output)
+                (self.root / "suite/test_example.py").write_text(
+                    f'import unittest\nclass Example(unittest.TestCase):\n    {decorator}\n'
+                    '    def test_example(self):\n        self.fail("fixture")\n')
+                self.git("add", ".")
+                self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "nonpassing suite")
+                self.base = self.git("rev-parse", "HEAD").strip()
+                self.assertEqual(self.invoke().returncode, 1)
+                self.assertEqual(self.receipt()["stages"], [0, 0, 0])
+                self.assertFalse(self.receipt()["suites"][0]["passed"])
+                for result in ("unit-tests", "coverage"):
+                    failed = self.invoke("verify", result)
+                    self.assertEqual(failed.returncode, 1, failed.stderr)
+
+    def test_executed_command_vectors_are_bound(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        self.alter_receipt(lambda receipt: receipt["executed_commands"][0].append("--different"))
+        self.assertEqual(self.invoke("verify").returncode, 2)
+
     def test_dirty_untracked_changed_head_base_and_toolchain_fail(self):
         self.assertEqual(self.invoke().returncode, 0)
         source = self.root / "suite/test_example.py"
@@ -184,6 +207,21 @@ class TestExecutionTests(unittest.TestCase):
         self.assertEqual(self.invoke("verify").returncode, 2)
         self.base = self.git("rev-parse", "HEAD").strip()
         self.assertEqual(self.invoke("verify").returncode, 2)
+
+    def test_hidden_index_flags_cannot_hide_source_mutations(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        source = self.root / "suite/test_example.py"
+        original = source.read_text()
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", f"--{flag}", "suite/test_example.py")
+                source.write_text(original + 'raise RuntimeError("hidden source change")\n')
+                self.assertEqual(self.git("status", "--porcelain").strip(), "")
+                failed = self.invoke("verify")
+                self.assertEqual(failed.returncode, 2, failed.stderr)
+                self.assertIn("index flags", failed.stderr)
+                source.write_text(original)
+                self.git("update-index", f"--no-{flag}", "suite/test_example.py")
 
     def test_cross_attempt_run_repository_and_job_fail(self):
         self.environment.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="10",
@@ -251,6 +289,8 @@ class CombinedWorkflowTests(unittest.TestCase):
         self.assertNotIn("name: Changed Code Coverage\n", workflow)
         self.assertEqual(workflow.count("artifact-ids: ${{ needs.instrumented-tests.outputs.artifact-id }}"), 2)
         self.assertEqual(workflow.count("persist-credentials: false"), 3)
+        self.assertEqual(workflow.count("semgrep==1.175.0"), 3)
+        self.assertNotIn("continue-on-error", workflow)
         self.assertNotIn("pull_request_target", workflow)
         self.assertNotIn("workflow_run", workflow)
         self.assertNotIn("write", workflow)

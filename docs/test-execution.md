@@ -15,9 +15,10 @@ copying this example does not establish consumer test or coverage success.
 ## Local execution
 
 Commit candidate source changes first. The adapter rejects changed tracked
-files and untracked files; outputs live under ignored `.artifacts/`.
-Install `tooling/requirements-ci.txt` in the Python environment used for every
-command. Select the actual immutable comparison base and a fresh execution name:
+files and untracked files, and rejects `assume-unchanged`/`skip-worktree` index
+flags without changing the index; outputs live under ignored `.artifacts/`.
+Install `tooling/requirements-ci.txt` and the Semgrep 1.175.0 fixture-test
+prerequisite in the Python environment used for every command. Select the actual immutable comparison base and a fresh execution name:
 
 ```sh
 export PROOF_COVERAGE_BASE_REF="$(git rev-parse --verify 'origin/main^{commit}')"
@@ -35,7 +36,13 @@ pollute source and fixture trees. `run` executes every inventory entry once
 under instrumentation, then attempts
 coverage combination and XML export even when a suite fails. It retains the
 original suite test/log exit codes and all three orchestration exits. Its exit
-is nonzero when any stage fails or any suite lacks a nonempty unittest summary.
+is nonzero when any stage fails or any suite lacks a complete unittest summary
+with at least one actually passing test. All-skipped and all-expected-failure
+suites cannot support passing results. In particular, an optional Semgrep suite
+that skips every test because Semgrep is unavailable makes this adapter's
+execution unavailable for passing reuse; install its actual prerequisites or
+retain the standalone commands with their original scope. Never relabel those
+skips as successful test execution.
 A failed coverage export can coexist with passing unit tests; failed or
 incomplete tests can never support a passing coverage result. The comparison
 runs separately and uses the exact resolved comparison commit.
@@ -86,8 +93,9 @@ checkouts, disabled persisted credentials and pinned artifact actions.
 
 After representative hosted validation and an explicit repository adoption,
 copy the template to `.github/workflows/test-verification.yml` and set repository
-variable `PROOF_COMBINED_TEST_VERIFICATION` to `toolkit-source-v1`. The
-`instrumented-tests` producer executes the suites once and uploads only the
+variable `PROOF_COMBINED_TEST_VERIFICATION` to `toolkit-source-v1`. The example installs Semgrep 1.175.0 as well as the CI requirements in each
+matching isolated toolchain so the declared Semgrep suite actually executes.
+The `instrumented-tests` producer executes the suites once and uploads only the
 receipt, XML and logs. Separate result jobs download its exact artifact ID from
 `needs.instrumented-tests.outputs.artifact-id`; no artifact-name search,
 cross-workflow cache or externally supplied run ID is accepted.
@@ -98,8 +106,9 @@ only inside `Test Verification` with matching repository/run/attempt identity.
 It does not relax any source, base, configuration, command or file hash check.
 The coverage job compares changed lines only after that validation. Missing
 artifacts and producer/setup failure leave results failed or unavailable.
-The orchestration step's `continue-on-error` permits independent reporting;
-its raw test failure is retained and causes both result jobs to fail.
+Artifact upload and dependent result jobs use `always()` so results can be
+inspected after producer failure. The producer retains its original failed
+job conclusion; its raw test failure also causes both result jobs to fail.
 
 | Control | Alternative provider ID | Hosted check name |
 | --- | --- | --- |

@@ -35,11 +35,10 @@ jobs:
       - name: Set up toolkit source test toolchain
         run: |
           python3 -m venv .artifacts/proof/test-venv
-          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
       - name: Execute instrumented suites once
         id: execution
-        # Result jobs preserve the independent test and coverage export exits.
-        continue-on-error: true
+        # Preserve this job's raw failure; result jobs still inspect the artifact.
         run: |
           export PATH="${GITHUB_WORKSPACE}/.artifacts/proof/test-venv/bin:${PATH}"
           python3 tooling/test_execution.py run --directory "${PROOF_TEST_EXECUTION_DIR}" \
@@ -84,7 +83,7 @@ jobs:
       - name: Set up matching toolkit source toolchain
         run: |
           python3 -m venv .artifacts/proof/test-venv
-          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
       - name: Validate independent raw unit-test result
         run: |
           export PATH="${GITHUB_WORKSPACE}/.artifacts/proof/test-venv/bin:${PATH}"
@@ -115,7 +114,7 @@ jobs:
       - name: Set up matching toolkit source toolchain
         run: |
           python3 -m venv .artifacts/proof/test-venv
-          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
       - name: Validate execution and compare exact changed lines
         env:
           PROOF_TEST_EXECUTION_PRODUCER_JOB: instrumented-tests

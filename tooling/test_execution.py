@@ -16,6 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+GIT = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}"]
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_RECEIPT_BYTES = 128 * 1024
 MAX_AGE_SECONDS = 6 * 60 * 60
@@ -32,6 +33,8 @@ COMMANDS = [
 
 
 def command(args: list[str]) -> str:
+    if args[0] == "git":
+        args = [*GIT, *args[1:]]
     result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=False)
     if result.returncode:
         raise ValueError(f"Cannot establish execution identity: {args[0]}")
@@ -64,11 +67,14 @@ def inventory() -> list[str]:
 
 
 def identity(base: str, producer_job: str | None = None) -> dict:
+    entries = command(["git", "ls-files", "-v", "-z"]).split("\0")
+    if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
+        raise ValueError("Instrumented reuse rejects assume-unchanged and skip-worktree index flags")
     if command(["git", "status", "--porcelain", "--untracked-files=all"]):
         raise ValueError("Instrumented reuse requires a clean tracked and untracked source checkout")
     head = command(["git", "rev-parse", "--verify", "HEAD^{commit}"])
     comparison = command(["git", "rev-parse", "--verify", f"{base}^{{commit}}"])
-    remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ROOT, capture_output=True, text=True)
+    remote = subprocess.run([*GIT, "remote", "get-url", "origin"], cwd=ROOT, capture_output=True, text=True)
     if remote.returncode not in (0, 2):
         raise ValueError("Cannot establish repository identity")
     if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -98,8 +104,9 @@ def identity(base: str, producer_job: str | None = None) -> dict:
     extra_keys = os.environ.get("PROOF_TEST_EXECUTION_ENV_KEYS", "")
     if extra_keys and not re.fullmatch(r"[A-Z_][A-Z0-9_]*(?:,[A-Z_][A-Z0-9_]*)*", extra_keys):
         raise ValueError("Invalid PROOF_TEST_EXECUTION_ENV_KEYS")
-    environment_keys = sorted(set(("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONHASHSEED",
-                                   "PROOF_TEST_EXECUTION_ENV_KEYS", *filter(None, extra_keys.split(",")))))
+    environment_keys = sorted(set(("VIRTUAL_ENV", "CI", "TZ", "LANG", "LC_ALL",
+                                   "PROOF_TEST_EXECUTION_ENV_KEYS", *filter(None, extra_keys.split(",")),
+                                   *(name for name in os.environ if name.startswith("PYTHON")))))
     return {
         "root": str(ROOT), "head": head, "base": comparison,
         # URLs may contain credentials: retain a fingerprint, never the URL.
@@ -134,7 +141,9 @@ def suite_results(path: Path, suites: list[str]) -> list[dict]:
         # Zero tests, missing summaries, interrupted runners and failed log writes
         # cannot be reused as a completed passing suite.
         complete = bool(summaries and int(summaries[-1][0]) > 0)
-        passed = bool(complete and summaries[-1][1].startswith("OK"))
+        summary = summaries[-1][1] if summaries else ""
+        nonpassing = sum(int(count) for count in re.findall(r"(?:skipped|expected failures)=([0-9]+)", summary))
+        passed = bool(complete and summary.startswith("OK") and int(summaries[-1][0]) > nonpassing)
         results.append({"suite": expected, "test_exit": int(columns[1]),
                         "log_exit": int(columns[2]), "complete": complete, "passed": passed})
     return results
@@ -145,6 +154,11 @@ def manifest(path: Path, count: int) -> dict[str, str]:
     if (path / "coverage.xml").exists():
         files.append("coverage.xml")
     return {name: digest(path / name) for name in files}
+
+
+def execution_commands(path: Path) -> list[list[str]]:
+    return [args if args[-1] != "coverage.xml" else [*args[:-1], str(path / "coverage.xml")]
+            for args in COMMANDS]
 
 
 def run(name: str, base: str) -> int:
@@ -164,8 +178,7 @@ def run(name: str, base: str) -> int:
     })
     statuses = []
     with (path / "execution.log").open("w") as log:
-        for args in COMMANDS:
-            actual = args if args[-1] != "coverage.xml" else [*args[:-1], str(path / "coverage.xml")]
+        for actual in execution_commands(path):
             # Execute all stages even after failed tests; preserve independent raw
             # exits. Coverage consumption below still requires passing tests.
             result = subprocess.run(actual, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
@@ -174,7 +187,8 @@ def run(name: str, base: str) -> int:
     if context != identity(base):
         raise ValueError("Execution inputs changed during the run; receipt not written")
     record = {"version": 1, "authority": "self-reported-local-execution", "created_at": time.time(),
-              "identity": context, "stages": statuses, "suites": results,
+              "identity": context, "executed_commands": execution_commands(path),
+              "stages": statuses, "suites": results,
               "files": manifest(path, len(results))}
     (path / "receipt.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"Execution retained: {path}")
@@ -212,6 +226,8 @@ def verify(name: str, base: str, result: str, producer_job: str | None = None) -
     if not 0 <= age <= MAX_AGE_SECONDS:
         raise ValueError("Stale or future execution receipt")
     context = identity(base, producer_job)
+    if record.get("executed_commands") != execution_commands(path):
+        raise ValueError("Executed command vectors or output paths changed")
     if record["identity"] != context:
         raise ValueError("Execution subject, session, toolchain or command identity changed")
     if record["files"] != manifest(path, len(context["suites"])):
