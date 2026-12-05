@@ -374,6 +374,110 @@ class TaskRecipeTests(unittest.TestCase):
         with self.assertRaisesRegex(recipe.RecipeError, "one selected client"):
             recipe.plan(self.target, manifest)
 
+    def test_refresh_retains_preparation_and_specification_prerequisites(self):
+        for phase in ("prepare", "specify"):
+            with self.subTest(phase=phase):
+                state = self.until(phase)
+                refreshed = recipe.refresh(self.target, self.manifest, state, now=101)
+                self.assertEqual(refreshed["phase"], phase)
+                self.assertEqual(refreshed["initial_revision"], state["initial_revision"])
+                completed = self.until("ready-for-pr", refreshed)
+                phases = [entry["phase"] for entry in completed["history"]]
+                self.assertEqual(phases.count("prepare"), 1)
+                self.assertEqual(phases.count("specify"), 1)
+                self.assertLess(phases.index("prepare"), phases.index("specify"))
+                self.assertLess(phases.index("specify"), phases.index("implement"))
+                self.assertLess(phases.index("implement"), phases.index("verify"))
+        state = self.until("prepare")
+        (self.target / "app.py").write_text("def value():\n    return 5\n")
+        refreshed = recipe.refresh(self.target, self.manifest, state, now=101)
+        self.assertNotEqual(refreshed["revision"], refreshed["initial_revision"])
+        self.assertEqual(refreshed["phase"], "prepare")
+        self.assertEqual(self.until("ready-for-pr", refreshed)["status"], "ready-for-pr")
+
+    def test_resumption_replays_phase_checks_findings_and_reviewed_plan_metadata(self):
+        initial = recipe.start(self.target, self.manifest, now=100)
+        forged = copy.deepcopy(initial)
+        forged["phase"] = "review"
+        with self.assertRaisesRegex(recipe.RecipeError, "replayed history"):
+            self.advance(forged)
+        state = self.until("review")
+        variants = []
+        for key, value in (("commands", {"test": {"argv": ["unreviewed-command"]}}),
+                           ("skills", {}), ("budgets", {"max_steps": 100}),
+                           ("phases", ["review"]), ("findings", [self.finding()]),
+                           ("next_decision", "Commit and push immediately"), ("status", "ready-for-pr")):
+            changed = copy.deepcopy(state)
+            changed[key] = value
+            variants.append((key, changed))
+        skipped = copy.deepcopy(state)
+        skipped["history"].pop()
+        skipped["steps"] -= 1
+        variants.append(("skipped-verification", skipped))
+        reordered = copy.deepcopy(state)
+        reordered["history"][0], reordered["history"][1] = reordered["history"][1], reordered["history"][0]
+        variants.append(("reordered-prerequisites", reordered))
+        changed_result = copy.deepcopy(state)
+        changed_result["history"][-1]["checks"][0]["status"] = "not_run"
+        changed_result["history"][-1]["checks"][0]["exit_code"] = None
+        variants.append(("changed-check-result", changed_result))
+        source_mismatch = copy.deepcopy(state)
+        source_mismatch["history"][-1]["revision"]["workspace"] = "a" * 64
+        variants.append(("changed-historical-source", source_mismatch))
+        for name, variant in variants:
+            with self.subTest(edit=name), self.assertRaises(recipe.RecipeError):
+                self.advance(variant)
+        repair = self.advance(state, findings=[self.finding()])
+        changed = copy.deepcopy(repair)
+        changed["repair_rounds"] = 0
+        with self.assertRaisesRegex(recipe.RecipeError, "replayed history"):
+            recipe.refresh(self.target, self.manifest, changed, now=101)
+        changed = copy.deepcopy(repair)
+        changed["findings"] = []
+        with self.assertRaisesRegex(recipe.RecipeError, "replayed history"):
+            recipe.refresh(self.target, self.manifest, changed, now=101)
+        # A refresh is not a repair: it cannot resolve a previously reported
+        # defect by bypassing the actual-change requirement on the repair phase.
+        unchanged = recipe.refresh(self.target, self.manifest, repair, now=101)
+        unchanged = self.until("review", unchanged)
+        with self.assertRaisesRegex(recipe.RecipeError, "actual source change"):
+            self.advance(unchanged, findings=[self.finding(status="resolved", verification_command="test")])
+        refreshed = recipe.refresh(self.target, self.manifest, state, now=101)
+        refreshed["history"][-1]["prior_revision"]["workspace"] = "b" * 64
+        with self.assertRaisesRegex(recipe.RecipeError, "replayed history"):
+            self.advance(refreshed)
+
+    def test_malformed_or_legacy_history_returns_blocked_json_instead_of_crashing(self):
+        manifest = Path(self.temporary.name) / "manifest.json"
+        state_path = Path(self.temporary.name) / "state.json"
+        receipt_path = Path(self.temporary.name) / "receipt.json"
+        manifest.write_text(json.dumps(self.manifest))
+        initial = recipe.start(self.target, self.manifest)
+        receipt_path.write_text(json.dumps(self.receipt(initial)))
+        variants = []
+        for history in ({}, None, "not-a-list", [None], ["not-an-object"]):
+            state = copy.deepcopy(initial)
+            state["history"] = history
+            if isinstance(history, list):
+                state["steps"] = len(history)
+            variants.append(state)
+        legacy = copy.deepcopy(initial)
+        del legacy["initial_revision"]
+        variants.append(legacy)
+        bad_revision = copy.deepcopy(initial)
+        bad_revision["initial_revision"]["head"] = "not-a-commit"
+        variants.append(bad_revision)
+        for state in variants:
+            with self.subTest(state=state):
+                state_path.write_text(json.dumps(state))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = recipe.main(["attest", "--target", str(self.target), "--manifest", str(manifest),
+                                        "--state", str(state_path), "--attestation", str(receipt_path)])
+                result = json.loads(output.getvalue())
+                self.assertEqual((code, result["status"]), (2, "blocked"))
+                self.assertFalse(result["authorization_granted"])
+
     def test_cli_json_roundtrip_errors_and_stdout_state_preserve_consumer(self):
         manifest = Path(self.temporary.name) / "manifest.json"
         state_file = Path(self.temporary.name) / "state.json"
@@ -397,7 +501,7 @@ class TaskRecipeTests(unittest.TestCase):
         self.assertEqual((code, state["phase"]), (0, "specify"))
         state_file.write_text(json.dumps(state))
         code, refreshed = invoke("refresh", "--state", str(state_file))
-        self.assertEqual((code, refreshed["phase"]), (0, "implement"))
+        self.assertEqual((code, refreshed["phase"]), (0, "specify"))
         code, result = invoke("attest")
         self.assertEqual(code, 2)
         self.assertEqual(result["status"], "blocked")

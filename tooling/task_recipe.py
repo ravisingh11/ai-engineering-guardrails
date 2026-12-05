@@ -23,6 +23,7 @@ ACTIONS = {"read", "edit", "run-checks", "review"}
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\Z")
 MAX_BYTES = 10 * 1024 * 1024
+SOURCE_SCOPE = "tracked and nonignored untracked files; ignored runtime inputs require explicit ground_truth pins"
 
 
 class RecipeError(ValueError):
@@ -124,7 +125,7 @@ def revision(root, base):
         snapshot[name] = {"sha256": file_identity(root, name), "executable": bool(path.stat().st_mode & 0o111)} if path.exists() else None
     return {"head": git(root, "rev-parse", "HEAD^{commit}").decode().strip(), "comparison_base": base,
             "workspace": digest(snapshot), "index": hashlib.sha256(b"\0".join(entries)).hexdigest(),
-            "scope": "tracked and nonignored untracked files; ignored runtime inputs require explicit ground_truth pins"}
+            "scope": SOURCE_SCOPE}
 
 
 def validate_manifest(root, manifest):
@@ -216,20 +217,38 @@ def plan(target, manifest):
                     next_decision="Read pinned repository ground truth and prepare-safe-change; record actual evidence.")
 
 
-def start(target, manifest, *, now=None):
-    result = plan(target, manifest)
-    result.update(status="pending", phase="prepare", created_at=time.time() if now is None else now,
+def _initial_state(current, created_at, initial_revision):
+    result = copy.deepcopy(current)
+    result.update(status="pending", phase="prepare", created_at=created_at,
+                  initial_revision=copy.deepcopy(initial_revision), revision=copy.deepcopy(initial_revision),
                   steps=0, repair_rounds=0, history=[], findings=[])
     return result
 
 
+def start(target, manifest, *, now=None):
+    current = plan(target, manifest)
+    return _initial_state(current, time.time() if now is None else now, current["revision"])
+
+
+def validate_revision(value, base):
+    fields(value, ("head", "comparison_base", "workspace", "index", "scope"))
+    if not isinstance(value["head"], str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["head"]):
+        raise RecipeError("Invalid recorded source commit identity")
+    if value["comparison_base"] != base or value["scope"] != SOURCE_SCOPE:
+        raise RecipeError("Recorded source base or scope mismatch")
+    if any(not isinstance(value[key], str) or not HEX.fullmatch(value[key]) for key in ("workspace", "index")):
+        raise RecipeError("Invalid recorded workspace/index identity")
+
+
 def validate_state(target, manifest, state, *, now=None, allow_source_change=False):
     current = plan(target, manifest)
-    required = {"version", "kind", "context", "manifest_identity", "revision", "phase", "created_at", "steps", "repair_rounds", "history", "findings"}
+    required = {"version", "kind", "context", "manifest_identity", "initial_revision", "revision", "phase", "created_at", "steps", "repair_rounds", "history", "findings"}
     if not isinstance(state, dict) or not required <= set(state) or state["kind"] != "task-recipe" or type(state["version"]) is not int or state["version"] != VERSION:
-        raise RecipeError("Invalid task state")
+        raise RecipeError("Invalid task state; initial_revision and complete transition history required")
     if state["context"] != current["context"] or state["manifest_identity"] != current["manifest_identity"]:
         raise RecipeError("Stale context: restart after reviewing changed task/repository inputs")
+    if not isinstance(state["history"], list) or not isinstance(state["findings"], list):
+        raise RecipeError("Invalid state history/findings; expected arrays")
     if state["phase"] not in PHASES or type(state["steps"]) is not int or state["steps"] < 0 or state["steps"] != len(state["history"]) or type(state["repair_rounds"]) is not int or state["repair_rounds"] < 0:
         raise RecipeError("Invalid state counters or phase")
     if type(state["created_at"]) not in {int, float} or not math.isfinite(state["created_at"]):
@@ -241,6 +260,22 @@ def validate_state(target, manifest, state, *, now=None, allow_source_change=Fal
         raise RecipeError("Step budget exhausted")
     if state["repair_rounds"] > manifest["budgets"]["max_repair_rounds"]:
         raise RecipeError("Repair budget exhausted")
+    validate_revision(state["initial_revision"], manifest["comparison_base"])
+    expected = _initial_state(current, state["created_at"], state["initial_revision"])
+    for receipt in state["history"]:
+        if not isinstance(receipt, dict):
+            raise RecipeError("Invalid state history entry; expected a receipt object")
+        if receipt.get("phase") == "refresh":
+            fields(receipt, ("phase", "prior_revision", "revision", "status", "summary"))
+            expected = _apply_refresh(manifest, expected, receipt["revision"])
+        else:
+            expected = _apply_receipt(manifest, expected, receipt)
+    fields(state, tuple(expected))
+    # State files are unauthenticated. Structural replay prevents accidental
+    # prerequisite bypass and misleading metadata, not fabrication of evidence.
+    invariants = {"authorization_granted", "authenticated_producer", "execution_performed", "limits"}
+    if any(state[key] != value for key, value in expected.items() if key not in invariants):
+        raise RecipeError("State does not match replayed history or reviewed plan metadata")
     if not allow_source_change and current["revision"] != state["revision"]:
         raise RecipeError("Stale source/base/index: explicitly refresh; prior receipts retain original identities")
     return current
@@ -296,6 +331,11 @@ def validate_findings(manifest, state, receipt):
         if name in previous and (previous[name]["severity"] != finding["severity"] or previous[name]["kind"] != finding["kind"]):
             raise RecipeError("Cannot downgrade or reroute existing findings")
         if finding["status"] == "resolved":
+            if name in previous and previous[name]["status"] != "resolved":
+                reports = [entry for entry in reversed(state["history"]) if entry["phase"] == "review"
+                           and any(item["id"] == name and item["status"] != "resolved" for item in entry["findings"])]
+                if not reports or reports[0]["revision"]["workspace"] == receipt["revision"]["workspace"]:
+                    raise RecipeError("Resolved finding requires an actual source change since its unresolved review")
             command = finding.get("verification_command")
             latest = state["history"][-1]
             if latest["phase"] != "verify" or not any(c["command"] == command and c["status"] == "passed" for c in latest["checks"]):
@@ -305,14 +345,19 @@ def validate_findings(manifest, state, receipt):
     return findings
 
 
-def attest(target, manifest, state, receipt, *, now=None):
-    phase = state.get("phase") if isinstance(state, dict) else None
-    current = validate_state(target, manifest, state, now=now, allow_source_change=phase in {"implement", "repair"})
+def _apply_receipt(manifest, state, receipt):
+    """Pure transition validation, also used to replay externally stored history."""
+    phase = state["phase"]
     if phase in {"stopped", "ready-for-pr"}:
         raise RecipeError("Terminal recipe; handoff needs a separate decision")
+    if state["steps"] >= manifest["budgets"]["max_steps"]:
+        raise RecipeError("Step budget exhausted in transition history")
     fields(receipt, ("phase", "revision", "actor", "status", "evidence", "summary"), ("checks", "findings"))
-    if receipt["phase"] != phase or receipt["revision"] != current["revision"]:
+    if receipt["phase"] != phase:
         raise RecipeError("Attestation phase or exact source identity mismatch")
+    validate_revision(receipt["revision"], manifest["comparison_base"])
+    if phase not in {"implement", "repair"} and receipt["revision"] != state["revision"]:
+        raise RecipeError("Attestation exact source identity mismatch in transition history")
     text(receipt["actor"])
     text(receipt["summary"])
     _evidence(receipt["evidence"])
@@ -323,11 +368,11 @@ def attest(target, manifest, state, receipt, *, now=None):
         raise RecipeError("Action outside explicit task scope: " + action)
     if phase != "verify" and "checks" in receipt or phase != "review" and "findings" in receipt:
         raise RecipeError("Unexpected checks/findings for this phase")
-    if phase == "repair" and receipt["status"] == "passed" and current["revision"]["workspace"] == state["revision"]["workspace"]:
+    if phase == "repair" and receipt["status"] == "passed" and receipt["revision"]["workspace"] == state["revision"]["workspace"]:
         raise RecipeError("A successful repair requires an actual source change, then fresh verification")
     result = copy.deepcopy(state)
     result.update(envelope())
-    result.update(revision=current["revision"], steps=state["steps"] + 1)
+    result.update(revision=copy.deepcopy(receipt["revision"]), steps=state["steps"] + 1)
     result["history"].append(copy.deepcopy(receipt))
     passed = receipt["status"] == "passed"
     if phase == "verify":
@@ -353,17 +398,33 @@ def attest(target, manifest, state, receipt, *, now=None):
     return result
 
 
-def refresh(target, manifest, state, *, now=None):
-    current = validate_state(target, manifest, state, now=now, allow_source_change=True)
+def attest(target, manifest, state, receipt, *, now=None):
+    phase = state.get("phase") if isinstance(state, dict) else None
+    current = validate_state(target, manifest, state, now=now, allow_source_change=phase in {"implement", "repair"})
+    if not isinstance(receipt, dict) or receipt.get("revision") != current["revision"]:
+        raise RecipeError("Attestation phase or exact source identity mismatch")
+    return _apply_receipt(manifest, state, receipt)
+
+
+def _apply_refresh(manifest, state, new_revision):
     if state["phase"] in {"stopped", "ready-for-pr"}:
         raise RecipeError("Terminal recipe cannot refresh; start a newly reviewed task")
+    if state["steps"] >= manifest["budgets"]["max_steps"]:
+        raise RecipeError("Step budget exhausted in refresh history")
+    validate_revision(new_revision, manifest["comparison_base"])
     result = copy.deepcopy(state)
     result.update(envelope())
-    result["history"].append({"phase": "refresh", "prior_revision": state["revision"], "revision": current["revision"],
+    result["history"].append({"phase": "refresh", "prior_revision": copy.deepcopy(state["revision"]), "revision": copy.deepcopy(new_revision),
                               "status": "not_run", "summary": "Explicit source refresh; original receipts retained, verification and review must be repeated."})
-    result.update(phase="implement", revision=current["revision"], steps=state["steps"] + 1, status="pending",
-                  next_decision="Reassess implementation and repeat verification/review; refresh does not execute or pass a step.")
+    phase = state["phase"] if state["phase"] in {"prepare", "specify"} else "implement"
+    result.update(phase=phase, revision=copy.deepcopy(new_revision), steps=state["steps"] + 1, status="pending",
+                  next_decision="Complete scoped " + phase + " and repeat verification/review; refresh does not execute, pass or skip a prerequisite.")
     return result
+
+
+def refresh(target, manifest, state, *, now=None):
+    current = validate_state(target, manifest, state, now=now, allow_source_change=True)
+    return _apply_refresh(manifest, state, current["revision"])
 
 
 def load(path):

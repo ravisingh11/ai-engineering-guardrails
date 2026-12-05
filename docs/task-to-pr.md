@@ -143,7 +143,9 @@ This is a small handoff projection of the canonical finding format, not a
 replacement review format. Retain full findings in the evidence references.
 Resolved findings additionally name `verification_command`, a reviewed command
 ID that passed in the immediately preceding verification for this same source.
-Findings cannot silently disappear, change severity or route, or become
+Resolving a previously unresolved finding also requires changed source bytes
+since its unresolved review; refresh cannot substitute for a repair. Findings
+cannot silently disappear, change severity or route, or become
 `accepted`. Risk-owner approval is a separate decision outside this recipe.
 
 Open findings enter repair only within edit authority and the repair budget.
@@ -175,14 +177,31 @@ resumption. To acknowledge changed source explicitly:
 python3 tooling/task_recipe.py refresh --target /path/to/consumer --manifest /path/to/task/manifest.json --state /path/to/task/state-previous.json > /path/to/task/state-refreshed.json
 ```
 
-Refresh consumes a step, retains original receipts and their identities, records
-`not_run` for the refresh itself and returns to implementation. Verification and
-review must run again. Refresh cannot change trusted context, reset budgets,
+Refresh consumes a step, retains original receipts and their identities and
+records `not_run` for the refresh itself. If preparation or specification is
+uncompleted, refresh preserves that phase; it cannot skip either prerequisite.
+After both prerequisite receipts exist, refresh returns to implementation.
+Verification and review must run again. Refresh cannot change trusted context, reset budgets,
 remove findings or revive a terminal recipe. Changed requirements, skills,
 command definitions, base selection, expired budgets or a stopped recipe require
 a newly reviewed manifest/start, retaining the prior record separately. Budgets
 are an accidental-loop boundary for this local handoff, not a tamper-resistant
 quota or a limit on an external client's own token/process consumption.
+
+State includes `initial_revision` and the complete ordered receipt history.
+On every resume, the runtime structurally replays that history from preparation,
+validating phase order, exact recorded source transitions, selected check results,
+finding preservation and repair counters. The supplied current phase, findings,
+status, next decision and plan metadata must match the replayed result. Edited
+command/skill/budget inventories cannot replace the reviewed manifest. A malformed
+history is a blocked input, not a successful step. Earlier prototype state files
+without `initial_revision` are rejected: retain them as original evidence and
+start a newly reviewed state rather than guessing the missing history.
+
+Replay establishes structural consistency only. It cannot prove that an actor
+actually performed an externally attested check or prevent fabrication of a
+complete plausible history. Evidence authentication and owner authorization
+remain separate, and emitted authority/producer flags stay false.
 
 ## Verification and remaining adoption work
 
