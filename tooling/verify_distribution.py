@@ -228,8 +228,15 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
         for name in old_payload.keys() & new_payload.keys():
             if old_payload[name] != new_payload[name] and name != "tooling/ai_toolkit/BUILD.json":
                 replacements.setdefault(digest(old_payload[name]), set()).add(digest(new_payload[name]))
-        additions = {".proof/" + name: digest(new_payload["tooling/" + name])
-                     for name in ("activation.py", "assurance.py", "checkpoints.py", "staged_checkpoint.py")}
+        managed_additions = {
+            name: "tooling/" + name for name in (
+                "activation.py", "assurance.py", "checkpoints.py", "staged_checkpoint.py",
+                "execution_plan.py", "task_recipe.py", "task-recipe.schema.json", "execution_telemetry.py",
+            )
+        }
+        managed_additions["execution-telemetry.schema.json"] = "proof/execution-telemetry.schema.json"
+        additions = {".proof/" + name: digest(new_payload[source])
+                     for name, source in managed_additions.items()}
         binaries = workspace / "bin"
         binaries.mkdir()
         gh = binaries / "gh"
@@ -346,7 +353,7 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
             "published_baseline": {"tag": "v2.2.1", "source_revision": LEGACY_REVISION, "archive_sha256": LEGACY_SHA256,
                                    "checksum_sha256": LEGACY_CHECKSUM_SHA256, "asset_ids": LEGACY_ASSETS},
             "evaluation_cases": evaluations, "negative_controls": negative_controls,
-            "normalization": "Only toolkit.revision removed from parsed consumer configuration. Evaluator/scorecard JSON compared without normalization. File differences must match exact published-to-candidate canonical bytes; managed additions limited to the exact candidate bytes of .proof/activation.py, assurance.py, checkpoints.py and staged_checkpoint.py.",
+            "normalization": "Only toolkit.revision removed from parsed consumer configuration. Evaluator/scorecard JSON compared without normalization. File differences must match exact published-to-candidate canonical bytes; managed additions limited to the exact candidate bytes of the nine named runtime files: " + ", ".join(sorted(additions)) + ".",
             "limits": "Hosted fixture acceptance only; no real scanner, lifecycle, credential validity, application certification, build provenance or deployment claim."}
 
 

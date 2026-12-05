@@ -219,6 +219,8 @@ PUBLIC_PROVIDERS = {'trivy-repository-vulnerabilities': ('Trivy Repository Depen
  'repository-build': ('Repository Build Command', ('build',)),
  'repository-unit-tests': ('Repository Unit Test Command', ('unit-tests',)),
  'repository-changed-code-coverage': ('Repository Changed Code Coverage Command', ('changed-code-coverage',)),
+ 'github-actions-combined-unit-tests': ('Toolkit Single-Execution Unit Tests', ('unit-tests',)),
+ 'github-actions-combined-changed-code-coverage': ('Toolkit Single-Execution Changed Coverage', ('changed-code-coverage',)),
  'semgrep-ce': ('Semgrep Community Edition', ('custom-static-analysis',)),
  'gitleaks': ('Gitleaks CLI', ('secret-detection',)),
  'github-codeql': ('GitHub CodeQL', ('deep-sast',)),
