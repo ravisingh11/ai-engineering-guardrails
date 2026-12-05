@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -59,12 +62,30 @@ class TestExecutionTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, env=self.environment, text=True)
 
+    def arguments(self, operation, result, producer_job):
+        return ["tooling/test_execution.py", operation, "--directory", "fixture",
+                "--base", self.base, "--result", result,
+                *(["--producer-job", producer_job] if producer_job else [])]
+
     def invoke(self, operation="run", result="unit-tests", producer_job=None, **extra):
-        return subprocess.run(
-            [sys.executable, "tooling/test_execution.py", operation, "--directory", "fixture",
-             "--base", self.base, "--result", result,
-             *(["--producer-job", producer_job] if producer_job else [])], cwd=self.root,
-            env={**self.environment, **extra}, capture_output=True, text=True, timeout=30)
+        # Execute the original source module against a genuine isolated checkout.
+        # This retains real subprocess/Git behavior and measures helper coverage
+        # without losing it when disposable copied repositories are cleaned up.
+        arguments = self.arguments(operation, result, producer_job)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.object(test_execution, "ROOT", self.root),
+              patch.object(sys, "argv", arguments),
+              patch.dict(os.environ, {**self.environment, **extra}, clear=True),
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+            status = test_execution.main()
+        return subprocess.CompletedProcess(arguments, status, stdout.getvalue(), stderr.getvalue())
+
+    def test_cli_executes_and_verifies_the_fixture(self):
+        for operation in ("run", "verify"):
+            completed = subprocess.run(
+                [sys.executable, *self.arguments(operation, "unit-tests", None)], cwd=self.root,
+                env=self.environment, capture_output=True, text=True, timeout=30)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
 
     @property
     def output(self):
@@ -222,6 +243,72 @@ class TestExecutionTests(unittest.TestCase):
                 self.assertIn("index flags", failed.stderr)
                 source.write_text(original)
                 self.git("update-index", f"--no-{flag}", "suite/test_example.py")
+
+    def test_configured_clean_filter_is_rejected_without_execution(self):
+        (self.root / ".gitattributes").write_text("suite/test_example.py filter=mask\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "attribute")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.invoke().returncode, 0)
+        sentinel = self.output / "filter-executed"
+        script = self.output / "filter.py"
+        original = (self.root / "suite/test_example.py").read_text()
+        script.write_text(f'from pathlib import Path; Path({str(sentinel)!r}).touch(); print({original!r}, end="")\n')
+        self.git("config", "filter.mask.clean", shlex.join([sys.executable, str(script)]))
+        (self.root / "suite/test_example.py").write_text(original.replace("assertNotEqual", "assertNotEquax"))
+        failed = self.invoke("verify")
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("Unsupported Git filters", failed.stderr)
+        self.assertFalse(sentinel.exists())
+
+    def test_replacement_ref_cannot_relabel_changed_source_as_original_head(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        source = self.root / "suite/test_example.py"
+        source.write_text(source.read_text() + 'raise RuntimeError("changed source")\n')
+        self.git("add", ".")
+        tree = self.git("write-tree").strip()
+        replacement = self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                               "commit-tree", tree, "-p", self.base, "-m", "replacement").strip()
+        self.git("replace", self.base, replacement)
+        self.assertEqual(self.git("status", "--porcelain").strip(), "")
+        failed = self.invoke("verify")
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("replacement refs", failed.stderr)
+
+    def test_partial_clone_and_custom_git_index_are_unsupported(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        for key, value in (("remote.origin.promisor", "true"), ("extensions.partialClone", "origin")):
+            self.git("config", key, value)
+            failed = self.invoke("verify")
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("partial clone", failed.stderr)
+            self.git("config", "--unset", key)
+        failed = self.invoke("verify", GIT_INDEX_FILE=str(self.root / ".git/index"))
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+
+    def test_physical_bytes_are_checked_independently_of_git_stat_cache(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        source = self.root / "suite/test_example.py"
+        stamp = source.stat()
+        source.write_text(source.read_text().replace("assertNotEqual", "assertNotEquax"))
+        os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        failed = self.invoke("verify")
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("Physical source bytes", failed.stderr)
+
+    def test_owner_execute_mode_is_checked_even_when_git_ignores_mode(self):
+        source = self.root / "suite/test_example.py"
+        source.chmod(0o755)
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "executable source")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.invoke().returncode, 0)
+        self.git("config", "core.filemode", "false")
+        source.chmod(0o654)
+        self.assertEqual(self.git("status", "--porcelain").strip(), "")
+        failed = self.invoke("verify")
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("executable mode", failed.stderr)
 
     def test_cross_attempt_run_repository_and_job_fail(self):
         self.environment.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="10",

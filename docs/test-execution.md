@@ -16,7 +16,13 @@ copying this example does not establish consumer test or coverage success.
 
 Commit candidate source changes first. The adapter rejects changed tracked
 files and untracked files, and rejects `assume-unchanged`/`skip-worktree` index
-flags without changing the index; outputs live under ignored `.artifacts/`.
+flags without changing the index. It rejects configured Git clean/smudge filters,
+replacement refs/grafts, shallow or partial/promisor clones and custom Git object/index
+locations before status or comparison operations. Git identity reads disable
+replacement interpretation, lazy fetching, filesystem monitors and hooks.
+Physical source bytes and executable modes must match HEAD independently of
+Git's stat cache and attributes. Unsupported byte transformations remain
+unavailable; outputs live under ignored `.artifacts/`.
 Install `tooling/requirements-ci.txt` and the Semgrep 1.175.0 fixture-test
 prerequisite in the Python environment used for every command. Select the actual immutable comparison base and a fresh execution name:
 
