@@ -108,52 +108,23 @@ class InstalledScorecardWorkflowTests(unittest.TestCase):
                 enforcement_scripts,
             )
 
-    def test_collection_wait_covers_automatic_producers_with_bounded_headroom(self) -> None:
+    def test_collection_wait_is_short_and_completion_events_refresh_producers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
             MODULE.install(target, dry_run=False)
-            workflows = target / ".github/workflows"
-            scorecard = (workflows / "proof-scorecard.yml").read_text(
-                encoding="utf-8"
-            )
-
-            wait_match = re.search(r"--wait-seconds (\d+)", scorecard)
-            scorecard_timeout_match = re.search(
-                r"timeout-minutes:\s*(\d+)", scorecard
-            )
-            self.assertIsNotNone(wait_match)
-            self.assertIsNotNone(scorecard_timeout_match)
-            assert wait_match and scorecard_timeout_match
-            wait_seconds = int(wait_match.group(1))
-            scorecard_timeout_minutes = int(scorecard_timeout_match.group(1))
-
-            automatic_timeouts = []
-            for workflow in workflows.glob("*.yml"):
-                if workflow.name == "proof-scorecard.yml":
-                    continue
-                content = workflow.read_text(encoding="utf-8")
-                definition = yaml.safe_load(content)
-                events = definition.get("on", definition.get(True, {}))
-                if not any(event in events for event in ("pull_request", "pull_request_target", "pull_request_review")):
-                    continue
-                automatic_timeouts.extend(int(value) for value in re.findall(r"timeout-minutes:\s*(\d+)", content))
-            producer_timeout_minutes = max(automatic_timeouts)
-
-            self.assertGreaterEqual(
-                wait_seconds,
-                producer_timeout_minutes * 60,
-                "collector polling must cover the longest automatic PR producer timeout",
-            )
-            self.assertGreater(
-                scorecard_timeout_minutes * 60,
-                wait_seconds,
-                "the scorecard job needs bounded time to render and upload after polling",
-            )
-            self.assertLessEqual(
-                scorecard_timeout_minutes,
-                producer_timeout_minutes + 10,
-                "scorecard runtime headroom must remain bounded",
-            )
+            definition = yaml.safe_load((target / ".github/workflows/proof-scorecard.yml").read_text())
+            events = definition.get("on", definition.get(True, {}))
+            self.assertEqual(events["workflow_run"]["types"], ["completed"])
+            self.assertIn("Unit Tests", events["workflow_run"]["workflows"])
+            self.assertIn("Changed Code Coverage", events["workflow_run"]["workflows"])
+            self.assertNotIn("Proof Scorecard", events["workflow_run"]["workflows"])
+            job = definition["jobs"]["scorecard"]
+            self.assertEqual(job["name"], "Proof Scorecard")
+            self.assertEqual(job["timeout-minutes"], 8)
+            collector = next(step for step in job["steps"] if step.get("name") == "Collect selected provider checks")
+            self.assertIn("--wait-seconds 30", collector["run"])
+            self.assertIn("matrix.number", job["concurrency"]["group"])
+            self.assertFalse(job["strategy"]["fail-fast"])
 
     def test_trusted_collection_and_evaluation_paths_exist_after_install(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -174,11 +145,13 @@ class InstalledScorecardWorkflowTests(unittest.TestCase):
             self.assertEqual(
                 invoked_scripts,
                 [
+                    ".proof-trusted/.proof/github_evidence.py",
                     ".proof-trusted/.proof/fetch_pr_metadata.py",
                     ".proof-trusted/.proof/configure.py",
                     ".proof-trusted/.proof/github_evidence.py",
                     ".proof-trusted/.proof/github_evidence.py",
                     ".proof-trusted/.proof/scorecard.py",
+                    ".proof-trusted/.proof/github_evidence.py",
                     ".proof-trusted/.proof/scorecard.py",
                     ".proof-trusted/.proof/scorecard.py",
                 ],
@@ -231,7 +204,7 @@ class InstalledScorecardWorkflowTests(unittest.TestCase):
 
             def run_step(event: dict) -> dict[str, str]:
                 (target / ".artifacts/proof").mkdir(parents=True, exist_ok=True)
-                event_path = target / "event.json"
+                event_path = target / ".artifacts/proof/context.json"
                 env_path = target / "github.env"
                 event_path.write_text(json.dumps(event), encoding="utf-8")
                 env_path.write_text("", encoding="utf-8")

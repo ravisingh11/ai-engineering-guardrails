@@ -18,8 +18,8 @@ checks, not evidence that they are enabled, executed, or passing.
    environment the check declares. Configuration and old results are not a pass.
 
 Use `ai-toolkit doctor` or `python3 .proof/doctor.py` to inspect setup without
-running producers. Command values come from local environment variables or
-GitHub repository variables. Secret values stay in the provider platform or
+running producers. Command values come from nonempty environment variables
+or repository-owned `.proof/commands.json`. Secret values stay in the provider platform or
 the trusted `proof-providers` environment. Fork credentials remain withheld.
 
 ## Enable, verify, enforce, or disable
@@ -147,7 +147,7 @@ merge checks separately so a disabled producer cannot leave merges waiting.
 **Unit Tests** — Detect functional regressions in changed behavior.
 
 - Stage / evidence subject: `change-and-release` / `git-commit`.
-- Provider selection: `repository-unit-tests`.
+- Provider selection: `repository-unit-tests`; alternatives: `github-actions-combined-unit-tests`.
 - Installed prerequisites: `.proof/policy.yaml`, `.proof/providers.yaml`, `.github/workflows/unit-tests.yml`.
 - Configuration / enablement: `PROOF_UNIT_TEST_COMMAND`; no provider secret declared.
 - Execution: Run the configured provider locally or on its documented CI trigger; inspect the exact-subject result.
@@ -171,7 +171,7 @@ merge checks separately so a disabled producer cannot leave merges waiting.
 **Changed Code Coverage** — Measure test coverage for changed code.
 
 - Stage / evidence subject: `change` / `git-commit`.
-- Provider selection: `repository-changed-code-coverage`; alternatives: `sonarqube`.
+- Provider selection: `repository-changed-code-coverage`; alternatives: `sonarqube`, `github-actions-combined-changed-code-coverage`.
 - Installed prerequisites: `.proof/policy.yaml`, `.proof/providers.yaml`, `.github/workflows/changed-code-coverage.yml`.
 - Configuration / enablement: `PROOF_CHANGED_COVERAGE_COMMAND`; no provider secret declared.
 - Execution: Run the configured provider locally or on its documented CI trigger; inspect the exact-subject result.

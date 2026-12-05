@@ -1,0 +1,123 @@
+# Optional toolkit-source example. Never installed or selected by default.
+# General consumers need an explicit command/report adapter; see docs/test-execution.md.
+name: Test Verification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: test-verification-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROOF_COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+  PROOF_TEST_EXECUTION_DIR: verification
+
+jobs:
+  instrumented-tests:
+    name: Instrumented Test Execution
+    if: ${{ vars.PROOF_COMBINED_TEST_VERIFICATION == 'toolkit-source-v1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up toolkit source test toolchain
+        run: |
+          python3 -m venv .artifacts/proof/test-venv
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
+      - name: Execute instrumented suites once
+        id: execution
+        # Preserve this job's raw failure; result jobs still inspect the artifact.
+        run: |
+          export PATH="${GITHUB_WORKSPACE}/.artifacts/proof/test-venv/bin:${PATH}"
+          python3 tooling/test_execution.py run --directory "${PROOF_TEST_EXECUTION_DIR}" \
+            --base "${PROOF_COVERAGE_BASE_REF}"
+      - name: Retain same-run execution files
+        id: artifact
+        if: ${{ always() && (steps.execution.outcome == 'success' || steps.execution.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-execution-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .artifacts/proof/test-executions/verification/receipt.json
+            .artifacts/proof/test-executions/verification/coverage.xml
+            .artifacts/proof/test-executions/verification/execution.log
+            .artifacts/proof/test-executions/verification/suites/*.log
+            .artifacts/proof/test-executions/verification/suites/results.tsv
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  unit-tests:
+    name: Verification Unit Tests
+    needs: instrumented-tests
+    if: ${{ always() && vars.PROOF_COMBINED_TEST_VERIFICATION == 'toolkit-source-v1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require the current producer artifact
+        env:
+          ARTIFACT_ID: ${{ needs.instrumented-tests.outputs.artifact-id }}
+        run: test -n "${ARTIFACT_ID}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.instrumented-tests.outputs.artifact-id }}
+          path: .artifacts/proof/test-executions/verification
+          merge-multiple: true
+      - name: Set up matching toolkit source toolchain
+        run: |
+          python3 -m venv .artifacts/proof/test-venv
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
+      - name: Validate independent raw unit-test result
+        run: |
+          export PATH="${GITHUB_WORKSPACE}/.artifacts/proof/test-venv/bin:${PATH}"
+          python3 tooling/test_execution.py verify --directory "${PROOF_TEST_EXECUTION_DIR}" \
+            --base "${PROOF_COVERAGE_BASE_REF}" --producer-job instrumented-tests --result unit-tests
+
+  changed-code-coverage:
+    name: Verification Changed Code Coverage
+    needs: instrumented-tests
+    if: ${{ always() && vars.PROOF_COMBINED_TEST_VERIFICATION == 'toolkit-source-v1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require the current producer artifact
+        env:
+          ARTIFACT_ID: ${{ needs.instrumented-tests.outputs.artifact-id }}
+        run: test -n "${ARTIFACT_ID}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.instrumented-tests.outputs.artifact-id }}
+          path: .artifacts/proof/test-executions/verification
+          merge-multiple: true
+      - name: Set up matching toolkit source toolchain
+        run: |
+          python3 -m venv .artifacts/proof/test-venv
+          .artifacts/proof/test-venv/bin/python -m pip install -r tooling/requirements-ci.txt semgrep==1.175.0
+      - name: Validate execution and compare exact changed lines
+        env:
+          PROOF_TEST_EXECUTION_PRODUCER_JOB: instrumented-tests
+        run: |
+          export PATH="${GITHUB_WORKSPACE}/.artifacts/proof/test-venv/bin:${PATH}"
+          tooling/changed_code_coverage.sh

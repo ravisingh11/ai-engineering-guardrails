@@ -1,0 +1,176 @@
+{
+  "authorization_granted": false,
+  "graph": {
+    "graph_id": "sha256:demo",
+    "nodes": [
+      {
+        "depends_on": [
+          "subject"
+        ],
+        "id": "check:lint:local"
+      },
+      {
+        "depends_on": [
+          "check:test:local",
+          "check:lint:local"
+        ],
+        "id": "check:review:ci"
+      },
+      {
+        "depends_on": [
+          "subject"
+        ],
+        "id": "check:test:local"
+      },
+      {
+        "depends_on": [],
+        "id": "subject"
+      }
+    ]
+  },
+  "kind": "execution-telemetry",
+  "observations": [
+    {
+      "cost": {
+        "amount": null,
+        "currency": null,
+        "provenance": "unknown",
+        "source_links": []
+      },
+      "evidence_links": [],
+      "node_id": "check:lint:local",
+      "repair_cycles": 0,
+      "run_attempt": 1,
+      "run_id": "run-1",
+      "source": {
+        "authentication": "not_verified",
+        "kind": "local_observation",
+        "links": []
+      },
+      "status": "passed",
+      "subject": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "type": "git-commit"
+      },
+      "timing": {
+        "end_offset_seconds": 7,
+        "execution_seconds": 5,
+        "queue_seconds": 1,
+        "setup_seconds": 1,
+        "start_offset_seconds": 0
+      },
+      "waiting_reasons": []
+    },
+    {
+      "cost": {
+        "amount": null,
+        "currency": null,
+        "provenance": "unknown",
+        "source_links": []
+      },
+      "evidence_links": [],
+      "node_id": "check:review:ci",
+      "repair_cycles": null,
+      "run_attempt": 1,
+      "run_id": "run-1",
+      "source": {
+        "authentication": "not_verified",
+        "kind": "ci_reported",
+        "links": [
+          "https://example.org/actions/runs/1"
+        ]
+      },
+      "status": "passed",
+      "subject": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "type": "git-commit"
+      },
+      "timing": {
+        "end_offset_seconds": 24,
+        "execution_seconds": 4,
+        "queue_seconds": 0,
+        "setup_seconds": 0,
+        "start_offset_seconds": 20
+      },
+      "waiting_reasons": [
+        "capacity"
+      ]
+    },
+    {
+      "cost": {
+        "amount": null,
+        "currency": null,
+        "provenance": "unknown",
+        "source_links": []
+      },
+      "evidence_links": [],
+      "node_id": "check:test:local",
+      "repair_cycles": 0,
+      "run_attempt": 1,
+      "run_id": "run-1",
+      "source": {
+        "authentication": "not_verified",
+        "kind": "local_observation",
+        "links": []
+      },
+      "status": "passed",
+      "subject": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "type": "git-commit"
+      },
+      "timing": {
+        "end_offset_seconds": 15,
+        "execution_seconds": 10,
+        "queue_seconds": 2,
+        "setup_seconds": 3,
+        "start_offset_seconds": 0
+      },
+      "waiting_reasons": []
+    },
+    {
+      "cost": {
+        "amount": null,
+        "currency": null,
+        "provenance": "unknown",
+        "source_links": []
+      },
+      "evidence_links": [],
+      "node_id": "subject",
+      "repair_cycles": 0,
+      "run_attempt": 1,
+      "run_id": "run-1",
+      "source": {
+        "authentication": "not_verified",
+        "kind": "local_observation",
+        "links": []
+      },
+      "status": "passed",
+      "subject": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "type": "git-commit"
+      },
+      "timing": {
+        "end_offset_seconds": 0,
+        "execution_seconds": 0,
+        "queue_seconds": 0,
+        "setup_seconds": 0,
+        "start_offset_seconds": 0
+      },
+      "waiting_reasons": []
+    }
+  ],
+  "read_only": true,
+  "run": {
+    "attempt": 1,
+    "id": "run-1",
+    "links": [
+      "https://example.org/actions/runs/1"
+    ]
+  },
+  "subject": {
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "type": "git-commit"
+  },
+  "task_id": "synthetic-demo",
+  "version": 1
+}

@@ -69,3 +69,7 @@ mean every advisory control passed or a release is approved. Policy modes and
 required controls remain unchanged. This command complements the full
 validation checklist in [`AGENTS.md`](../AGENTS.md); it does not replace GitHub
 checks or deployment evidence.
+
+The candidate self-check explicitly uses `PROOF_SETUP_COMMAND=true` to override
+file-based setup. Prepare dependencies separately; the self-check does not install
+them. Local command resolution now matches CI, including `.proof/commands.json`.

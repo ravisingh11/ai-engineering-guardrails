@@ -156,3 +156,14 @@ reports remain missing. See [producer authority](proof/producer-contract.md).
 All checks optional, Core advisory, lifecycle/polyglot manual. No hooks,
 credentials, workflow triggers, deployment or enforcement are installed by these
 commands. Production deployment and release publication require separate approval.
+
+## Selective execution and task handoffs
+
+The candidate's [execution graph](execution-plan.md) explains trusted-base
+selection, scopes, dependencies and unknown costs before execution. It uses
+existing checkpoint labels and Proof operations. The [bounded task recipe](task-to-pr.md)
+records externally performed step attestations and resumable decisions; it
+is not an unattended agent runtime. [Execution telemetry](execution-telemetry.md)
+retains original subjects and local-report trust limits. Use the
+[high-velocity development guide](high-velocity-development.md) for adoption
+and compatibility boundaries.

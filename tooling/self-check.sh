@@ -32,7 +32,8 @@ export PROOF_FORMAT_LINT_COMMAND='tooling/lint.sh'
 export PROOF_MIGRATION_VALIDATION_COMMAND='python3 tooling/validators/validate_no_migrations.py'
 export PROOF_COVERAGE_BASE_REF="${base_revision}"
 export PROOF_WORKING_DIRECTORY='.'
-export PROOF_SETUP_COMMAND=''
+# Dependencies are prepared separately; explicitly override file-based setup.
+export PROOF_SETUP_COMMAND='true'
 
 exec python3 .proof/scan.py --base-ref "${base_revision}" \
   --policy .proof/policy.yaml \

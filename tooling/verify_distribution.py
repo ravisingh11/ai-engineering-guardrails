@@ -96,14 +96,25 @@ def contracts(target: Path) -> dict:
 
 
 def compare_consumers(old: Path, new: Path, replacements: dict, additions: dict) -> list[dict]:
-    equal(contracts(old), contracts(new), "consumer selections, clients, workflows or records")
+    before_contract, after_contract = contracts(old), contracts(new)
+    differences = []
+    canonical = json.loads((Path(__file__).resolve().parents[1] / "policies/provider-config.yaml").read_text())
+    for provider_id in ("github-actions-combined-unit-tests", "github-actions-combined-changed-code-coverage"):
+        previous = before_contract["providers"]["providers"]
+        current = after_contract["providers"]["providers"]
+        if provider_id not in previous and provider_id in current:
+            equal(current[provider_id], canonical["providers"][provider_id], "exact opt-in provider addition")
+            equal(current[provider_id]["enabled_by_default"], False, "new provider remains disabled")
+            differences.append({"path": ".proof/providers.yaml:providers." + provider_id,
+                                "reason": "exact canonical disabled alternative; selections compare unchanged"})
+            del current[provider_id]
+    equal(before_contract, after_contract, "consumer selections, clients, workflows or records")
     old_lock = json.loads((old / "toolkit.lock.json").read_text())
     new_lock = json.loads((new / "toolkit.lock.json").read_text())
     removed = set(old_lock["managed"]) - set(new_lock["managed"])
     added = set(new_lock["managed"]) - set(old_lock["managed"])
     require(not removed and added <= set(additions), f"Unexpected managed ownership differences: {removed}, {added}")
     before, after = snapshot(old, consumer_files=True), snapshot(new, consumer_files=True)
-    differences = []
     for path in sorted(before.keys() | after.keys()):
         if before.get(path) == after.get(path):
             continue
@@ -228,8 +239,15 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
         for name in old_payload.keys() & new_payload.keys():
             if old_payload[name] != new_payload[name] and name != "tooling/ai_toolkit/BUILD.json":
                 replacements.setdefault(digest(old_payload[name]), set()).add(digest(new_payload[name]))
-        additions = {".proof/" + name: digest(new_payload["tooling/" + name])
-                     for name in ("activation.py", "assurance.py", "checkpoints.py", "staged_checkpoint.py")}
+        managed_additions = {
+            name: "tooling/" + name for name in (
+                "activation.py", "assurance.py", "checkpoints.py", "staged_checkpoint.py",
+                "execution_plan.py", "task_recipe.py", "task-recipe.schema.json", "execution_telemetry.py",
+            )
+        }
+        managed_additions["execution-telemetry.schema.json"] = "proof/execution-telemetry.schema.json"
+        additions = {".proof/" + name: digest(new_payload[source])
+                     for name, source in managed_additions.items()}
         binaries = workspace / "bin"
         binaries.mkdir()
         gh = binaries / "gh"
@@ -317,7 +335,14 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
                         differences = []
                         for target, executable in ((old, old_command), (new, command)):
                             args = ["init", "--yes"] if transition == "reinit" else ["update", "--force"]
+                            # v2.2.1 resets omitted clients to both defaults. Supply its
+                            # explicit equivalent; the candidate must preserve the seed
+                            # selection without a CLI override.
+                            if transition == "reinit" and target == old:
+                                args.extend(["--clients", "codex"])
                             run(executable + [*args, "--target", str(target)], target, environment)
+                            equal(contracts(target)["configuration"]["agents"]["clients"], ["codex"],
+                                  "legacy consumer client selection")
                         differences.extend(compare_consumers(old, new, replacements, additions))
                         if transition == "update-rollback":
                             for label, target, executable in (("old", old, old_command), ("new", new, command)):
@@ -334,6 +359,17 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
         changed = copy.deepcopy(policy)
         changed["policy"]["overrides"]["change"]["unit-tests"] = "enforced"
         negative_controls.append(reject("changed-selection", lambda: equal(policy, changed, "selection")))
+        provider_path = new / ".proof/providers.yaml"
+        original_providers = provider_path.read_bytes()
+        altered_providers = json.loads(original_providers)
+        candidate_provider = json.loads(new_payload["policies/provider-config.yaml"])["providers"]["github-actions-combined-unit-tests"]
+        altered_providers["providers"].setdefault("github-actions-combined-unit-tests", candidate_provider)
+        altered_providers["providers"]["github-actions-combined-unit-tests"]["enabled_by_default"] = True
+        provider_path.write_text(json.dumps(altered_providers))
+        try:
+            negative_controls.append(reject("enabled-new-provider", lambda: compare_consumers(old, new, replacements, additions)))
+        finally:
+            provider_path.write_bytes(original_providers)
         custom = new / "README.md"
         custom.write_text("unexpected edit to an existing consumer file\n")
         negative_controls.append(reject("altered-custom-file", lambda: compare_consumers(old, new, replacements, additions)))
@@ -346,7 +382,7 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
             "published_baseline": {"tag": "v2.2.1", "source_revision": LEGACY_REVISION, "archive_sha256": LEGACY_SHA256,
                                    "checksum_sha256": LEGACY_CHECKSUM_SHA256, "asset_ids": LEGACY_ASSETS},
             "evaluation_cases": evaluations, "negative_controls": negative_controls,
-            "normalization": "Only toolkit.revision removed from parsed consumer configuration. Evaluator/scorecard JSON compared without normalization. File differences must match exact published-to-candidate canonical bytes; managed additions limited to the exact candidate bytes of .proof/activation.py, assurance.py, checkpoints.py and staged_checkpoint.py.",
+            "normalization": "Only toolkit.revision removed from parsed consumer configuration. Published reinit uses explicit --clients codex to avoid its known default reset; candidate reinit must preserve the same seeded selection implicitly. Both client selections are asserted exactly. The two named combined provider definitions may be added only as exact canonical disabled alternatives; selections and all remaining contracts compare exactly. Evaluator/scorecard JSON compared without normalization. File differences must match exact published-to-candidate canonical bytes; managed additions limited to the exact candidate bytes of the nine named runtime files: " + ", ".join(sorted(additions)) + ".",
             "limits": "Hosted fixture acceptance only; no real scanner, lifecycle, credential validity, application certification, build provenance or deployment claim."}
 
 

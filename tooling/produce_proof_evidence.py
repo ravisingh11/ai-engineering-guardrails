@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -119,6 +120,15 @@ def command_record(
     )
 
 
+def command_resolver():
+    # This distribution's helper, never executable code from --target.
+    path = Path(__file__).resolve().parent / "run_repository_command.py"
+    spec = importlib.util.spec_from_file_location("proof_repository_commands", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def repository_command_result(
     control_id: str,
     environment: Mapping[str, str],
@@ -128,29 +138,18 @@ def repository_command_result(
     revision: str | None = None,
 ) -> dict:
     variable, _, producer = COMMAND_PRODUCERS[control_id]
-    command = environment.get(variable, "").strip()
-    if not command:
-        return producer_result(
-            producer,
-            "not_run",
-            reason=f"{variable} is not configured; this capability has NO RESULT.",
-        )
-    working = environment.get("PROOF_WORKING_DIRECTORY", ".").strip() or "."
-    cwd = (target / working).resolve()
+    # Resolve before execution; malformed files and path escapes never fall back
+    # to a success or expose command values in a configuration error.
     try:
-        cwd.relative_to(target.resolve())
-    except ValueError as error:
-        return producer_result(
-            producer,
-            "not_run",
-            reason=f"PROOF_WORKING_DIRECTORY must stay inside the repository: {error}",
-        )
-    if not cwd.is_dir():
-        return producer_result(
-            producer,
-            "not_run",
-            reason=f"PROOF_WORKING_DIRECTORY does not exist: {working}",
-        )
+        resolved = command_resolver().resolve(target, control_id, environment)
+    except (OSError, ValueError) as error:
+        return producer_result(producer, "not_run",
+                               reason=f"{variable} / repository command configuration unavailable ({type(error).__name__}); "
+                                      "working directory must stay inside the repository and exist.")
+    command, setup, cwd = resolved["command"], resolved["setup"], resolved["directory"]
+    if not command:
+        return producer_result(producer, "not_run",
+                               reason=f"{variable} is not configured and .proof/commands.json supplies no command; this capability has NO RESULT.")
 
     if revision is not None:
         try:
@@ -162,7 +161,6 @@ def repository_command_result(
                 reason=f"Revision-bound evidence could not start: {error}",
             )
 
-    setup = environment.get("PROOF_SETUP_COMMAND", "").strip()
     if setup:
         code, output = runner(["bash", "-euo", "pipefail", "-c", setup], cwd)
         if revision is not None:

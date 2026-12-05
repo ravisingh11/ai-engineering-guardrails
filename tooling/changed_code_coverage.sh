@@ -5,9 +5,6 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 coverage_file="${repo_root}/.artifacts/proof/coverage.xml"
 coverage_target="${PROOF_COVERAGE_TARGET:-90}"
 coverage_data_root="$(mktemp -d "${TMPDIR:-/tmp}/engineering-standards-coverage.XXXXXX")"
-export COVERAGE_FILE="${coverage_data_root}/coverage.data"
-export COVERAGE_RCFILE="${repo_root}/tooling/coverage.ini"
-export PYTHONPATH="${repo_root}/tooling/coverage-support${PYTHONPATH:+:${PYTHONPATH}}"
 trap 'rm -rf "${coverage_data_root}"' EXIT
 
 if [[ -z "${PROOF_COVERAGE_BASE_REF:-}" ]]; then
@@ -33,26 +30,26 @@ export GIT_CONFIG_KEY_3=gc.autoDetach GIT_CONFIG_VALUE_3=false
 
 cd "${repo_root}"
 mkdir -p "$(dirname "${coverage_file}")"
-coverage erase
-
-coverage run \
-  -m unittest discover -s proof/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s tooling/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s tooling/validators/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s examples/python-demo -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/_shared-project-ops/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/full-test-suite/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s skills/issue-operator/scripts/tests -p 'test_*.py'
-coverage run \
-  -m unittest discover -s security/semgrep/tests -p 'test_*.py'
-coverage combine --quiet
-coverage xml -o "${coverage_file}"
+if [[ -n "${PROOF_TEST_EXECUTION_DIR:-}" ]]; then
+  set --
+  if [[ -n "${PROOF_TEST_EXECUTION_PRODUCER_JOB:-}" ]]; then
+    set -- --producer-job "${PROOF_TEST_EXECUTION_PRODUCER_JOB}"
+  fi
+  # Resolve mutable ref names before validation and compare the exact same base.
+  PROOF_COVERAGE_BASE_REF="$(git rev-parse --verify "${PROOF_COVERAGE_BASE_REF}^{commit}")"
+  coverage_file="$(python3 tooling/test_execution.py verify \
+    --directory "${PROOF_TEST_EXECUTION_DIR}" --base "${PROOF_COVERAGE_BASE_REF}" \
+    --result coverage "$@")"
+else
+  export COVERAGE_FILE="${coverage_data_root}/coverage.data"
+  export COVERAGE_RCFILE="${repo_root}/tooling/coverage.ini"
+  export PYTHONPATH="${repo_root}/tooling/coverage-support${PYTHONPATH:+:${PYTHONPATH}}"
+  coverage erase
+  # Standalone fallback keeps consumer commands and hosted provenance unchanged.
+  PROOF_TEST_COVERAGE=1 tooling/test.sh
+  coverage combine --quiet
+  coverage xml -o "${coverage_file}"
+fi
 
 for surface in \
   full-test-suite/scripts/full_test_suite_runner.py \
@@ -90,7 +87,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       printf '**Result:** Passed. The changed-code coverage command completed successfully.\n\n'
     fi
     printf '**Target:** at least %s%% coverage of measured changed lines.\n\n' "${coverage_target}"
-    printf 'The coverage command runs the repository test suites before comparing changed lines; a docs-only change does not skip those suites.\n\n'
+    printf 'The coverage command runs the repository test suites or validates an explicitly selected same-subject instrumented execution before comparing changed lines; a docs-only change does not skip those suites.\n\n'
     if [[ -s "${coverage_report}" ]]; then
       cat "${coverage_report}"
     else

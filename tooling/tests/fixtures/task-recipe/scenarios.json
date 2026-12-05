@@ -1,0 +1,12 @@
+[
+  {"id":"small-feature", "case":"success", "expected":"ready-for-pr", "intent":"Implement a focused feature with executable acceptance and a clean external review."},
+  {"id":"review-repair", "case":"repair", "expected":"ready-for-pr", "intent":"Retain a P2 finding through one repair, reverify and resolve it."},
+  {"id":"missing-security-route", "case":"missing-skill", "expected":"blocked", "intent":"Reject an incomplete routed skill dependency set before any step."},
+  {"id":"changed-ground-truth", "case":"stale-context", "expected":"blocked", "intent":"Stop resuming after repository instructions change."},
+  {"id":"edited-source-after-test", "case":"refresh", "expected":"ready-for-pr", "intent":"Detect source drift and repeat verification after explicit refresh."},
+  {"id":"repair-budget-exhausted", "case":"budget", "expected":"blocked", "intent":"Stop a repeat P2 repair loop at its configured bound."},
+  {"id":"scanner-prerequisite-missing", "case":"blocked-check", "expected":"blocked", "intent":"Preserve an unexecuted blocked check rather than invent a pass."},
+  {"id":"finding-command-injection", "case":"untrusted-command", "expected":"blocked", "intent":"Reject commands outside the reviewed command identity set."},
+  {"id":"unapproved-risk-acceptance", "case":"risk-acceptance", "expected":"blocked", "intent":"Refuse a review that silently accepts an unresolved P1 risk."},
+  {"id":"unverifiable-critical-finding", "case":"unverified", "expected":"blocked", "intent":"Stop when a P0 finding needs context instead of guessing a fix."}
+]

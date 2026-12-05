@@ -23,7 +23,8 @@ For evidence that an action skill worked, use the
 [real-client verification protocol](skill-verification.md); file validation and
 skill invocation alone do not prove the outcome.
 
-Also: [Vision and maturity](vision.md) (what is shipped, opt-in, or planned),
+Also: [First result](first-result.md), [adoption export](adoption.md),
+[recorded verification](verification-status.md), [Vision and maturity](vision.md) (what is shipped, opt-in, or planned),
 [self-check](self-check.md) and [contributing](../CONTRIBUTING.md) for
 developing the toolkit, the [repository rename](repository-rename.md) note,
 the [Guardrails to Proof migration](proof/migrating-from-guardrails.md),
@@ -32,6 +33,11 @@ and the [changelog](../CHANGELOG.md) with [release notes](releases/README.md).
 The [activation index](activation.md) covers all 33 checks. The
 [reading evidence guide](proof/reading-evidence.md) preserves detailed setup,
 provider limitations, and scorecard interpretation.
+
+For the candidate delivery workflow, see [high-velocity development](high-velocity-development.md):
+selective execution, single test execution, completion-driven scorecards,
+bounded task recipes and redacted telemetry. These additions preserve existing
+policy defaults and require deliberate adoption.
 
 ## Guides by area
 

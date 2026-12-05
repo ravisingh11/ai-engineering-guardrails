@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proof advisory execution telemetry v1",
+  "description": "Redacted read-only display metadata, never evaluated evidence. Runtime additionally checks identity, links, DAG structure and timing arithmetic.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "read_only",
+    "authorization_granted",
+    "task_id",
+    "subject",
+    "run",
+    "graph",
+    "observations"
+  ],
+  "properties": {
+    "version": {
+      "const": 1,
+      "type": "integer"
+    },
+    "kind": {
+      "const": "execution-telemetry"
+    },
+    "read_only": {
+      "const": true
+    },
+    "authorization_granted": {
+      "const": false
+    },
+    "task_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "subject": {
+      "$ref": "#/$defs/subject"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "attempt",
+        "links"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "links": {
+          "$ref": "#/$defs/links"
+        }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "graph_id",
+        "nodes"
+      ],
+      "properties": {
+        "graph_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "depends_on"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/identifier"
+              },
+              "depends_on": {
+                "type": "array",
+                "maxItems": 500,
+                "items": {
+                  "$ref": "#/$defs/identifier"
+                },
+                "uniqueItems": true
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "observations": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node_id",
+          "subject",
+          "run_id",
+          "run_attempt",
+          "status",
+          "source",
+          "timing",
+          "waiting_reasons",
+          "repair_cycles",
+          "evidence_links",
+          "cost"
+        ],
+        "properties": {
+          "node_id": {
+            "$ref": "#/$defs/identifier"
+          },
+          "subject": {
+            "$ref": "#/$defs/subject"
+          },
+          "run_id": {
+            "$ref": "#/$defs/identifier"
+          },
+          "run_attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "blocked",
+              "not_run",
+              "running",
+              "unknown"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "authentication",
+              "links"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "local_observation",
+                  "ci_reported"
+                ]
+              },
+              "authentication": {
+                "const": "not_verified"
+              },
+              "links": {
+                "$ref": "#/$defs/links"
+              }
+            }
+          },
+          "timing": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "queue_seconds",
+              "setup_seconds",
+              "execution_seconds",
+              "start_offset_seconds",
+              "end_offset_seconds"
+            ],
+            "properties": {
+              "queue_seconds": {
+                "$ref": "#/$defs/number"
+              },
+              "setup_seconds": {
+                "$ref": "#/$defs/number"
+              },
+              "execution_seconds": {
+                "$ref": "#/$defs/number"
+              },
+              "start_offset_seconds": {
+                "$ref": "#/$defs/number"
+              },
+              "end_offset_seconds": {
+                "$ref": "#/$defs/number"
+              }
+            }
+          },
+          "waiting_reasons": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "enum": [
+                "dependency",
+                "approval",
+                "capacity",
+                "repair",
+                "external",
+                "unknown"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "repair_cycles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "evidence_links": {
+            "$ref": "#/$defs/links"
+          },
+          "cost": {
+            "$ref": "#/$defs/cost"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+    },
+    "number": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1000000000000.0
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "revision"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "git-commit",
+            "git-tree",
+            "artifact",
+            "environment",
+            "pull-request"
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "git-commit",
+                  "git-tree"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "revision": {
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "string",
+        "maxLength": 1000,
+        "pattern": "^https://[^\\s<>\\[\\](){}\\\\%?#\"`|]+$"
+      }
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "amount",
+        "currency",
+        "provenance",
+        "source_links"
+      ],
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/number"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{3}$"
+        },
+        "provenance": {
+          "enum": [
+            "unknown",
+            "reported",
+            "estimated"
+          ]
+        },
+        "source_links": {
+          "$ref": "#/$defs/links"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provenance": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "amount": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "amount": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000000.0
+              },
+              "currency": {
+                "type": "string"
+              },
+              "source_links": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

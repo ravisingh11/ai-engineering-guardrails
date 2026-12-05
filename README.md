@@ -30,7 +30,9 @@ changes; each keeps its own revision and evidence.
 
 ## Start here
 
-Use Git, Python 3.11+, and a POSIX shell. Preview the starter installation
+Use Git, Python 3.11+, and a POSIX shell. The candidate source launcher
+`tooling/ai-toolkit` selects an installed supported Python; older releases use
+`python3 tooling/ai_toolkit` with Python 3.11+ explicitly. Preview the starter installation
 (Proof and seven skills) before applying it to your application repository:
 
 ```sh
@@ -50,7 +52,8 @@ For Proof without starter skills, explicitly use `--components proof` on both
 `init` commands. See [workspace and skill discovery](docs/skill-onboarding.md)
 before expecting an agent to find or use installed skills.
 
-[Onboarding](docs/quickstart.md) covers local and CI setup. The
+[First result](docs/first-result.md) is the short candidate walkthrough.
+[Onboarding](docs/quickstart.md) covers complete local and CI setup. The
 [installation guide](docs/install.md) covers component selection, runtime-only
 installs, updates, ownership, and rollback. The
 [activation index](docs/activation.md) covers **all 33 checks**, including
@@ -75,111 +78,26 @@ a PR check, and a result for merged `main` establish different things.
 Read down the first column for the process, and across each row for the
 invocation and relevant toolkit capabilities.
 
-```mermaid
-%%{init: {"block": {"padding": 32}}}%%
-block-beta
-  columns 3
+| Decision | Available support | Adoption requirement |
+| --- | --- | --- |
+| Before commit | Candidate exact-index Semgrep/Gitleaks execution | Explicit command or repository-owned hook; see [limits](docs/checkpoints.md) |
+| PR review | Tests, coverage, scanners and revision-bound Proof evaluation | Real commands and configured providers |
+| Before merge | Inspect current head/base evidence and platform requirements | Repository-owned integration checks and authorization |
+| After merge | Verify the actual resulting main revision | Separately adopted main-branch CI |
 
-  block:process
-    columns 1
-    PH["SDLC<br/>checkpoint"]
-    P1["Coding<br/>finished"]
-    P2["Before<br/>commit"]
-    P3["Commit<br/>creation"]
-    P4["Post-commit<br/>feedback"]
-    P5["Before<br/>push"]
-    P6["PR created<br/>or updated"]
-    P7["Before<br/>merge"]
-    P8["After<br/>merge"]
-  end
+The candidate staged scanner produces an index receipt. General Proof evaluation
+still uses its existing supported subjects; index receipts are not commit-bound CI
+evidence. All 33 checks remain optional and Core remains advisory. See the
+[SDLC checkpoint guide](docs/sdlc-checkpoints.md) for the complete mapping.
 
-  block:hooks
-    columns 1
-    HH["Hook or<br/>invocation"]
-    H1["Explicit human<br/>or agent request"]
-    H2["Optional local<br/>pre-commit hook"]
-    H3["Repository-owned<br/>commit-msg hook"]
-    H4["Explicit command<br/>or adopted hook"]
-    H5["Repository-owned<br/>pre-push hook"]
-    H6["Configured GitHub<br/>PR workflows"]
-    H7["Platform checks<br/>and evaluation"]
-    H8["Repository-adopted<br/>main-branch CI"]
-  end
+## High-velocity development candidate
 
-  block:toolkit
-    columns 1
-    TH["AI Engineering Guardrails<br/>capabilities"]
-    T1["Review skills<br/>Test-gap analysis"]
-    T2["Local static and secret checks<br/>Exact staged scope: future"]
-    T3["Message conventions<br/>No built-in producer"]
-    T4["Commit-bound checks<br/>Evidence recording"]
-    T5["Outgoing-range checks<br/>Secrets and change scope"]
-    T6["Build, tests and PR metadata<br/>Security and review evidence"]
-    T7["Policy evaluation<br/>Inspect accepted evidence"]
-    T8["Merged-revision checks<br/>Release handoff"]
-  end
-
-  P1 --> P2
-  P2 --> P3
-  P3 --> P4
-  P4 --> P5
-  P5 --> P6
-  P6 --> P7
-  P7 --> P8
-
-  P1 --> H1
-  H1 --> T1
-  P2 --> H2
-  H2 --> T2
-  P3 --> H3
-  H3 --> T3
-  P4 --> H4
-  H4 --> T4
-  P5 --> H5
-  H5 --> T5
-  P6 --> H6
-  H6 --> T6
-  P7 --> H7
-  H7 --> T7
-  P8 --> H8
-  H8 --> T8
-
-  classDef stage fill:#d1fae5,stroke:#047857,color:#064e3b
-  classDef hook fill:#f3e8ff,stroke:#7e22ce,color:#581c87
-  classDef capability fill:#dbeafe,stroke:#1d4ed8,color:#172554
-  classDef limitation fill:#fef3c7,stroke:#b45309,color:#78350f,stroke-dasharray:5 4
-
-  classDef stageHeader fill:#065f46,stroke:#065f46,color:#ffffff
-  classDef hookHeader fill:#6b21a8,stroke:#6b21a8,color:#ffffff
-  classDef capabilityHeader fill:#1e40af,stroke:#1e40af,color:#ffffff
-
-  class PH stageHeader
-  class HH hookHeader
-  class TH capabilityHeader
-  class P1,P2,P3,P4,P5,P6,P7,P8 stage
-  class H1,H2,H3,H4,H5,H6,H7,H8 hook
-  class T1,T4,T5,T6,T7,T8 capability
-  class T2,T3 limitation
-```
-
-Downward arrows show process progression. Across each row, a hook or explicit
-request can invoke selected capabilities; this is not an automatically installed
-pipeline. Dashed boxes identify current limitations.
-
-The optional local hook bundle provides static and secret checks with its
-configured scope. General Proof evaluation of an exact staged snapshot is a
-future capability; working-tree results do not prove partially staged contents
-passed. Commit-message conventions have no built-in producer. Pre-push hooks,
-main-branch CI, and integration-candidate validation require repository adoption.
-Local hooks are bypassable and do not replace hosted merge checks.
-
-The [SDLC checkpoint guide](docs/sdlc-checkpoints.md) maps **all 33 checks** to
-these checkpoints or later release, deployment, and runtime handoffs. It covers
-scope, authority, invalidation rules, partial staging, PR edits, and squash/merge
-examples. Existing operations remain `change` and `release`; checkpoint names
-are guidance, not new CLI flags. All checks remain optional, Core advisory,
-and lifecycle/polyglot manual. The diagram installs no hooks, enables no
-triggers, and grants no action authority.
+The next candidate adds selection-aware local execution, trusted-base execution
+graphs, bounded task-to-PR handoffs, and redacted execution telemetry. An optional
+toolkit-source workflow can derive tests and coverage from one instrumented run.
+Completion-driven scorecards retain exact PR/run provenance. See the
+[adoption and compatibility guide](docs/high-velocity-development.md). These
+features do not enable enforcement, merge, deploy or live-provider verification.
 
 ## Act on the checkpoint report
 
@@ -353,9 +271,8 @@ python3 /path/to/ai-engineering-guardrails/tooling/ai_toolkit check \
 
 Replace the example test command with your repository's real command and
 prepare its dependencies first. `check` can execute multiple selected supported
-producers and write evidence artifacts. The local scanner uses producer
-configuration such as environment variables; the command-runner JSON below is
-not automatically its fallback. Missing providers remain visibly unverified.
+producers and write evidence artifacts. Local checks and CI use the same command resolver: nonempty environment
+variables override the repository-owned `.proof/commands.json`. Missing providers remain visibly unverified.
 An advisory `ALLOW` can coexist with unresolved evidence.
 
 If your task excludes local tests, skip this execution step and use hosted CI.

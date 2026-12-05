@@ -26,6 +26,8 @@ CONFIG_FILES = {
 }
 # Provider-specific hints supplement (never replace) the provider contracts.
 PROVIDER_HINTS = {
+    "github-actions-combined-unit-tests": ("PROOF_COMBINED_TEST_VERIFICATION", "test-execution.md"),
+    "github-actions-combined-changed-code-coverage": ("PROOF_COMBINED_TEST_VERIFICATION", "test-execution.md"),
     "github-codeql": ("PROOF_CODEQL_LANGUAGES", "providers/codeql.md"),
     "github-codeql-default-setup": (None, "providers/codeql.md"),
     "github-dependency-review": ("PROOF_DEPENDENCY_REVIEW_ENABLED", "proof/control-setup.md"),
@@ -39,8 +41,12 @@ PROVIDER_HINTS = {
 }
 
 
-def hints(control: dict, provider_id: str, provider: dict, *, target: Path | None = None) -> dict:
-    """Return declarative setup guidance for one actual provider selection."""
+def hints(control: dict, provider_id: str, provider: dict, *, target: Path | None = None, installed_paths: set[str] | None = None) -> dict:
+    """Return declarative setup guidance for one actual provider selection.
+
+    Explicit installed_paths describes a caller-owned snapshot and takes
+    precedence over live target inspection, including when the set is empty.
+    """
     identifier = control["id"]
     contract = provider.get("checks", {}).get(identifier, {})
     template = provider.get("template") if provider.get("template_available") else None
@@ -48,7 +54,10 @@ def hints(control: dict, provider_id: str, provider: dict, *, target: Path | Non
     # The same provenance provider supports the independently adoptable release
     # workflow as well as the advanced lifecycle producer. Prefer the installed
     # independent surface without falsely demanding lifecycle adoption.
-    independent_provenance = provider_id == "github-artifact-attestations" and target is not None and (target / ".github/workflows/artifact-provenance.yml").is_file()
+    independent_workflow = ".github/workflows/artifact-provenance.yml"
+    independent_present = (independent_workflow in installed_paths if installed_paths is not None
+                           else target is not None and (target / independent_workflow).is_file())
+    independent_provenance = provider_id == "github-artifact-attestations" and independent_present
     if independent_provenance:
         template, workflow = "workflows/artifact-provenance.yml", ".github/workflows/artifact-provenance.yml"
     variable, guide = PROVIDER_HINTS.get(provider_id, (None, "proof/control-setup.md"))
@@ -71,10 +80,13 @@ def hints(control: dict, provider_id: str, provider: dict, *, target: Path | Non
     if independent_provenance:
         required_variables.append("PROOF_ARTIFACT_PATH")
         prerequisites.append(".proof/prepare_release_attestation.py")
+    enabled_values = {name: "true" for name in required_variables if name.endswith("_ENABLED")}
+    if provider_id in {"github-actions-combined-unit-tests", "github-actions-combined-changed-code-coverage"}:
+        enabled_values["PROOF_COMBINED_TEST_VERIFICATION"] = "toolkit-source-v1"
     return {
         "guide": f"{GUIDE_URL}#{identifier}", "details": guide,
         "installed_files": prerequisites, "variables": required_variables,
-        "enabled_values": {name: "true" for name in required_variables if name.endswith("_ENABLED")},
+        "enabled_values": enabled_values,
         "credential_names": provider.get("secrets", []), "workflow": workflow,
         "manual": manual,
         "execution": ("Explicit workflow_dispatch with an owned immutable subject and lifecycle configuration."
@@ -98,8 +110,8 @@ def render_guide(catalog: dict, providers: dict) -> str:
              "5. **Verify evidence** for the exact revision, PR state, artifact digest, or",
              "   environment the check declares. Configuration and old results are not a pass.", "",
              "Use `ai-toolkit doctor` or `python3 .proof/doctor.py` to inspect setup without",
-             "running producers. Command values come from local environment variables or",
-             "GitHub repository variables. Secret values stay in the provider platform or",
+             "running producers. Command values come from nonempty environment variables",
+             "or repository-owned `.proof/commands.json`. Secret values stay in the provider platform or",
              "the trusted `proof-providers` environment. Fork credentials remain withheld.", "",
              "## Enable, verify, enforce, or disable", "",
              "For every row below, use `.proof/configure.py --list` and the",

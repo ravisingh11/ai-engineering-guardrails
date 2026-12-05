@@ -153,6 +153,7 @@ def link_target(raw: str) -> str:
 
 
 def validate_markdown_links(root: Path, counts: dict[str, int] | None = None) -> list[str]:
+    root = root.resolve()
     failures: list[str] = []
     documents = markdown_files(root)
     checked = 0

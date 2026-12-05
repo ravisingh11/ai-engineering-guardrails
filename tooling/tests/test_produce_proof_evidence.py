@@ -64,6 +64,25 @@ class RepositoryCommandTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_run")
         self.assertIn("PROOF_BUILD_COMMAND", result["reason"])
 
+    def test_local_producer_uses_same_file_fallback_and_setup_as_ci(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".proof").mkdir()
+            (root / "package").mkdir()
+            config = root / ".proof/commands.json"
+            config.write_text(json.dumps({"version": 1, "working_directory": "package",
+                                          "setup": "private-setup", "commands": {"build": "private-build"}}))
+            runner = mock.Mock(return_value=(0, "completed"))
+            result = MODULE.repository_command_result("build", {}, root, runner=runner)
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual([call.args[0][-1] for call in runner.call_args_list], ["private-setup", "private-build"])
+            self.assertTrue(all(call.args[1] == (root / "package").resolve() for call in runner.call_args_list))
+            self.assertNotIn("private-", json.dumps(result))
+            config.write_text("private invalid")
+            runner.reset_mock()
+            self.assertEqual(MODULE.repository_command_result("build", {}, root, runner=runner)["status"], "not_run")
+            runner.assert_not_called()
+
     def test_configured_command_reports_bounded_success_and_failure(self) -> None:
         for code, expected in ((0, "passed"), (7, "failed")):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:

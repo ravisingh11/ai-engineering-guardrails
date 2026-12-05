@@ -93,6 +93,10 @@ def extracted_root(archive, digest):
 
 
 def main():
+    if sys.version_info < (3, 11):
+        print("ERROR AI Engineering Guardrails requires Python 3.11+. "
+              "Run python3.11 (or newer) ai-toolkit.pyz <command>.", file=sys.stderr)
+        return 2
     archive = archive_path()
     if not zipfile.is_zipfile(archive):
         raise SystemExit("ERROR run this launcher as python3 ai-toolkit.pyz <command>")

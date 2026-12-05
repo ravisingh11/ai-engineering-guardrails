@@ -112,6 +112,18 @@ class DocumentationValidatorTests(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn("missing link target", failures[0])
 
+    def test_symlinked_repository_root_reports_relative_failure_without_crashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            root = workspace / "repository"
+            root.mkdir()
+            alias = workspace / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            (root / "README.md").write_text("[missing](missing.md)\n[outside](../outside.md)\n")
+            failures = MODULE.validate_markdown_links(alias)
+            self.assertEqual(len(failures), 2)
+            self.assertTrue(all(failure.startswith("README.md ") for failure in failures))
+
     def test_counts_report_files_links_and_failures(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

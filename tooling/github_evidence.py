@@ -90,7 +90,7 @@ def load(path: Path) -> dict[str, Any]:
 
 
 def check_run_evidence(control_id: str, provider_name: str, check: dict[str, Any]) -> dict[str, Any]:
-    conclusion = check.get("conclusion") or "in_progress"
+    conclusion = (check.get("conclusion") or "unknown") if check.get("status") == "completed" else "in_progress"
     status = CONCLUSIONS.get(conclusion, "not_run")
     url = check.get("html_url") or check.get("details_url") or "unavailable"
     result: dict[str, Any] = {
@@ -997,6 +997,15 @@ def proven_check_evidence(
             return not_run(check_name, "The GitHub Actions pull request target workflow lacks an exact head association.")
         if event == "pull_request" and workflow_run.get("head_sha") != revision:
             return not_run(check_name, "The GitHub Actions pull request workflow did not run at the exact head revision.")
+        comparison_controls = {"changed-code-coverage", "documentation-validation", "dependency-change-review"}
+        if comparison_controls.intersection(contract.get("control_ids", [])) and not any(
+            isinstance(pr, dict)
+            and isinstance(pr.get("head"), dict) and pr["head"].get("sha") == revision
+            and isinstance(pr.get("base"), dict) and pr["base"].get("sha") == trusted_base_revision
+            and (pull_request_number is None or pr.get("number") == pull_request_number)
+            for pr in pull_requests
+        ):
+            return not_run(check_name, "Comparison-sensitive evidence lacks an original PR head/base association matching the current comparison.")
         check_suite = check.get("check_suite")
         if (
             not isinstance(check_suite, dict)
@@ -1186,9 +1195,10 @@ def collect_checks(
             if (not matching[name] and expected[name]["provider_id"] not in no_wait_providers)
             or (len(matching[name]) == 1 and matching[name][0].get("status") != "completed")
         }
-        if not pending or time.monotonic() >= deadline or attempts >= maximum_attempts:
+        remaining = deadline - time.monotonic() if pending else 0
+        if not pending or remaining <= 0 or attempts >= maximum_attempts:
             break
-        time.sleep(10)
+        time.sleep(min(10, remaining))
     # Waiting can leave cached completed checks stale. Refresh every provable
     # name once so late duplicates, reruns, disappearance and errors cannot pass
     # using an earlier result. A single immediate snapshot needs no extra call.
@@ -1280,13 +1290,245 @@ def collect_checks(
         if not next_pending:
             break
         pending_reviews = next_pending
-        time.sleep(10)
+        time.sleep(min(10, max(0, deadline - time.monotonic())))
     for (control_id, provider_id), result in review_results.items():
         results.setdefault(control_id, {})[provider_id] = result
     return {"version": 2, "subject": {"type": "git-commit", "revision": revision}, "results": results}
 
 
+# Completion signals schedule collection; they never supply passing evidence.
+SCORECARD_SOURCE_EVENTS = {"pull_request", "pull_request_target", "pull_request_review", "workflow_dispatch"}
+
+
+def scorecard_pull_request(repo: str, number: int, token: str, request: Any = None) -> dict[str, Any]:
+    request = request or (lambda url: _request(url, token))
+    if type(number) is not int or number <= 0:
+        raise ValueError("Invalid scorecard pull-request number")
+    pr = request(f"https://api.github.com/repos/{repo}/pulls/{number}")
+    if not isinstance(pr, dict) or pr.get("number") != number:
+        raise ValueError("Invalid scorecard pull-request response")
+    for part in ("head", "base"):
+        record = pr.get(part)
+        if not isinstance(record, dict) or not isinstance(record.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", record["sha"]):
+            raise ValueError("Invalid current pull-request revision")
+    base_repo = pr["base"].get("repo")
+    if not isinstance(base_repo, dict) or base_repo.get("full_name") != repo:
+        raise ValueError("Scorecard pull request belongs to another base repository")
+    if not isinstance(pr["base"].get("ref"), str) or not pr["base"]["ref"] or any(c in pr["base"]["ref"] for c in "\r\n"):
+        raise ValueError("Invalid current pull-request base ref")
+    return pr
+
+
+def scorecard_artifact_associations(
+    repo: str, run: dict[str, Any], contracts: list[dict[str, Any]], token: str, request: Any,
+) -> list[dict[str, Any]]:
+    """Recover only subject metadata from declared target-run JSON artifacts."""
+    subjects = set()
+    for contract in contracts:
+        prefix, member = contract.get("artifact_name_prefix"), contract.get("artifact_member")
+        if not isinstance(prefix, str) or not isinstance(member, str):
+            continue
+        name = f"{prefix}{run['id']}"
+        listing = request(f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/artifacts?name={quote(name, safe='')}&per_page=100")
+        if not isinstance(listing, dict) or type(listing.get("total_count")) is not int or not isinstance(listing.get("artifacts"), list):
+            raise ValueError("Completion metadata artifact listing is malformed")
+        if listing["total_count"] == 0 and not listing["artifacts"]:
+            continue
+        artifacts = listing["artifacts"]
+        if listing["total_count"] != 1 or len(artifacts) != 1:
+            raise ValueError("Completion metadata artifact is ambiguous")
+        artifact = artifacts[0]
+        if not isinstance(artifact, dict) or artifact.get("name") != name or artifact.get("expired") is not False or type(artifact.get("id")) is not int or artifact["id"] <= 0 or artifact.get("workflow_run", {}).get("id") != run["id"]:
+            raise ValueError("Completion metadata artifact is not bound to this run")
+        document = artifact_document(_request_bytes(f"https://api.github.com/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token), member)
+        if document.get("version") != 1 or document.get("run_id") != run["id"] or document.get("event") != "pull_request_target" or document.get("repository") != repo or document.get("provider_id") != contract["provider_id"]:
+            raise ValueError("Completion subject metadata does not match the source")
+        if any(not isinstance(document.get(key), str) or not re.fullmatch(r"[0-9a-f]{40}", document[key]) for key in ("head_sha", "base_sha")) or not isinstance(document.get("base_ref"), str):
+            raise ValueError("Completion subject metadata has invalid revisions")
+        subjects.add((document["head_sha"], document["base_sha"], document["base_ref"]))
+    if len(subjects) > 1:
+        raise ValueError("Completion metadata artifacts disagree on their subject")
+    if not subjects:
+        return []
+    head, base, ref = subjects.pop()
+    prs = request(f"https://api.github.com/repos/{repo}/commits/{head}/pulls?per_page=100")
+    if not isinstance(prs, list) or len(prs) >= 100:
+        raise ValueError("Completion metadata PR lookup is incomplete")
+    return [pr for pr in prs if isinstance(pr, dict) and pr.get("head", {}).get("sha") == head and pr.get("base", {}).get("sha") == base and "refs/heads/" + str(pr.get("base", {}).get("ref")) == ref]
+
+
+def scorecard_completion_targets(
+    repo: str, signal: dict[str, Any], token: str, providers: dict[str, Any], request: Any = None,
+) -> list[int]:
+    """Corroborate a completion signal with current API state, ignoring stale attempts.
+
+    The allowlist comes exclusively from trusted provider contracts. Check contents,
+    artifacts and conclusions are still evaluated independently by collect_checks.
+    """
+    request = request or (lambda url: _request(url, token))
+    run_id, attempt = signal.get("id"), signal.get("run_attempt")
+    if type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0:
+        raise ValueError("Invalid completion run identity")
+    run = request(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}")
+    run_repository = run.get("repository") if isinstance(run, dict) else None
+    if not isinstance(run, dict) or type(run.get("id")) is not int or run.get("id") != run_id or not isinstance(run_repository, dict) or run_repository.get("full_name") != repo:
+        raise ValueError("Completion run repository or identity does not match")
+    # Old attempts, delayed deliveries and completion delivered during a rerun
+    # are harmless scheduling noise. Never collect their payload as evidence.
+    if type(run.get("run_attempt")) is not int or run.get("run_attempt") != attempt or run.get("status") != "completed":
+        return []
+    selected = {
+        provider_id for selection in providers["selections"].values()
+        for provider_id in [selection["authoritative"], *selection["supplemental"]]
+    }
+    contracts = [
+        {**check, "provider_id": provider_id}
+        for provider_id, provider in providers["providers"].items() if provider_id in selected
+        for check in provider.get("checks", {}).values()
+        if check.get("workflow") and check.get("workflow_path")
+    ]
+    allowed = {(check["workflow"], check["workflow_path"]) for check in contracts}
+    path = run.get("path")
+    if not isinstance(path, str) or (run.get("name"), path.split("@", 1)[0]) not in allowed:
+        raise ValueError("Completion workflow is not a trusted provider source")
+    dynamic_codeql = run.get("event") == "dynamic" and path == CODEQL_DEFAULT_PATH and run.get("name") == "CodeQL"
+    if run.get("event") not in SCORECARD_SOURCE_EVENTS and not dynamic_codeql:
+        raise ValueError("Completion source event is not eligible")
+    associations = run.get("pull_requests")
+    if not isinstance(associations, list):
+        raise ValueError("Completion pull-request associations are malformed")
+    if not associations and run.get("event") == "pull_request_target":
+        matching_contracts = [check for check in contracts if (check["workflow"], check["workflow_path"]) == (run["name"], path.split("@", 1)[0])]
+        associations = scorecard_artifact_associations(repo, run, matching_contracts, token, request)
+    # GitHub can omit fork PR associations. Only a source-commit lookup can
+    # recover a pull_request run; a target/dispatch run's head is usually base.
+    if not associations and dynamic_codeql:
+        match = re.fullmatch(r"refs/pull/([1-9][0-9]*)/head", run.get("head_branch") or "")
+        if not match:
+            raise ValueError("CodeQL completion lacks an exact PR head ref")
+        associations = [{"number": int(match.group(1)), "head": {"sha": run.get("head_sha")}}]
+    if not associations and run.get("event") in {"pull_request", "workflow_dispatch"}:
+        sha = run.get("head_sha")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Invalid completion source revision")
+        associations = request(f"https://api.github.com/repos/{repo}/commits/{sha}/pulls?per_page=100")
+        if not isinstance(associations, list) or len(associations) >= 100:
+            raise ValueError("Completion commit associations are incomplete")
+    targets = set()
+    for association in associations:
+        if not isinstance(association, dict):
+            raise ValueError("Invalid completion pull-request association")
+        number = association.get("number")
+        pr = scorecard_pull_request(repo, number, token, request)
+        if pr.get("state") != "open":
+            continue
+        source_head = association.get("head", {}).get("sha")
+        if source_head != pr["head"]["sha"]:
+            continue
+        if run.get("event") in {"pull_request", "workflow_dispatch", "dynamic"} and run.get("head_sha") != pr["head"]["sha"]:
+            continue
+        # For target runs the associated base is needed to reject an obsolete
+        # comparison after a base advance or retarget. Other runs recollect the
+        # current base and their evidence is checked against it independently.
+        if run.get("event") == "pull_request_target" and association.get("base", {}).get("sha") != pr["base"]["sha"]:
+            continue
+        targets.add(number)
+    return sorted(targets)
+
+
+def scorecard_targets(repo: str, event_name: str, event: dict[str, Any], token: str, providers: dict[str, Any]) -> list[int]:
+    if event.get("repository", {}).get("full_name") != repo:
+        raise ValueError("Scorecard event repository does not match")
+    if event_name == "workflow_run":
+        if event.get("action") != "completed" or not isinstance(event.get("workflow_run"), dict):
+            raise ValueError("Scorecard requires a completion event")
+        return scorecard_completion_targets(repo, event["workflow_run"], token, providers)
+    if event_name == "workflow_dispatch":
+        return [0]
+    if event_name not in {"pull_request_target", "pull_request_review"}:
+        raise ValueError("Scorecard event is not eligible")
+    snapshot = event.get("pull_request", {})
+    pr = scorecard_pull_request(repo, snapshot.get("number"), token)
+    if pr.get("state") != "open" or any(snapshot.get(part, {}).get("sha") != pr[part]["sha"] for part in ("head", "base")):
+        return []
+    return [pr["number"]]
+
+
+def scorecard_context_current(repo: str, context: dict[str, Any], token: str) -> bool:
+    snapshot = context.get("pull_request")
+    if not isinstance(snapshot, dict):
+        return True  # Manual non-PR collection retains its explicit commit subject.
+    pr = scorecard_pull_request(repo, snapshot.get("number"), token)
+    return pr.get("state") == "open" and all(
+        pr[part]["sha"] == snapshot[part]["sha"] for part in ("head", "base")
+    ) and pr["base"]["ref"] == snapshot["base"]["ref"] and all(
+        pr.get(key) == snapshot.get(key) for key in ("title", "body", "updated_at")
+    )
+
+
+def scorecard_event_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Resolve trusted scorecard scheduling metadata")
+    parser.add_argument("mode", choices=("scorecard-targets", "scorecard-context", "scorecard-current"))
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
+    parser.add_argument("--token", default=os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"))
+    parser.add_argument("--event", type=Path, required=True)
+    parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME"))
+    parser.add_argument("--providers", type=Path, default=Path(".proof/providers.yaml"))
+    parser.add_argument("--pull-request-number", type=int)
+    parser.add_argument("--revision")
+    parser.add_argument("--ref")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--github-output", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if not args.repo or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or not args.token:
+            raise ValueError("Repository and token are required")
+        event = load(args.event)
+        if args.mode == "scorecard-current":
+            if "completion" in event and event.get("pull_request", {}).get("number") not in scorecard_completion_targets(
+                args.repo, event["completion"], args.token, load(args.providers)
+            ):
+                raise ValueError("Completion source is no longer current")
+            if not scorecard_context_current(args.repo, event, args.token):
+                raise ValueError("Pull-request head, base or metadata changed during collection; discard this scorecard")
+            return 0
+        targets = scorecard_targets(args.repo, args.event_name, event, args.token, load(args.providers))
+        if args.mode == "scorecard-targets":
+            result = {"include": [{"number": number} for number in targets]}
+            values = {"matrix": json.dumps(result, separators=(",", ":")), "has_targets": "true" if targets else "false"}
+        else:
+            if args.pull_request_number not in targets:
+                raise ValueError("Scorecard target is no longer current")
+            result = {"repository": event["repository"]}
+            if args.pull_request_number:
+                pr = scorecard_pull_request(args.repo, args.pull_request_number, args.token)
+                result["pull_request"] = pr
+                revision, base, ref = pr["head"]["sha"], pr["base"]["sha"], "refs/heads/" + pr["base"]["ref"]
+            else:
+                revision, base, ref = args.revision, args.revision, args.ref
+                if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision) or not isinstance(ref, str):
+                    raise ValueError("Manual scorecard requires an exact revision and ref")
+            if args.event_name == "workflow_run":
+                result["completion"] = {key: event["workflow_run"][key] for key in ("id", "run_attempt")}
+            values = {"head_sha": revision, "base_sha": base, "workflow_ref": ref, "pr_number": str(args.pull_request_number or "")}
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as stream:
+                for key, value in values.items():
+                    if "\r" in value or "\n" in value:
+                        raise ValueError("Invalid multiline scorecard output")
+                    stream.write(f"{key}={value}\n")
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, HTTPError, URLError) as error:
+        print(f"ERROR resolving scorecard metadata: {error}", file=sys.stderr)
+        return 2
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1].startswith("scorecard-"):
+        return scorecard_event_main(sys.argv[1:])
     parser = argparse.ArgumentParser(description="Collect selected Proof GitHub check evidence")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
     parser.add_argument("--revision", required=True)

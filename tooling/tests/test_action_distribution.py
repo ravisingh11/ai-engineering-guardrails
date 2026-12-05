@@ -7,6 +7,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 SEMGREP_IMAGE = "semgrep/semgrep@sha256:b94b53d02fd4a022f9eac4e2af1380f5c3c4c21400e79d3336bdff1d1db5e796"
 GITLEAKS_IMAGE = "ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
@@ -276,7 +278,21 @@ class ActionDistributionTests(unittest.TestCase):
                 self.assertIn("path: .proof-trusted", text)
                 self.assertIn("ref: ${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}", text)
                 self.assertIn("--policy-output .proof-candidate/.proof/policy.yaml", text)
-                self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}", text)
+                definition = yaml.safe_load(text)
+                for job in definition["jobs"].values():
+                    for step in job["steps"]:
+                        if "actions/checkout@" in step.get("uses", ""):
+                            self.assertEqual(step["with"]["ref"], "${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.workflow_sha }}")
+                            self.assertFalse(step["with"]["persist-credentials"])
+                resolver = definition["jobs"]["resolve"]
+                self.assertNotIn("secrets.", json.dumps(resolver))
+                self.assertIn("scorecard-targets", resolver["steps"][-1]["run"])
+                steps = {step["name"]: step for step in definition["jobs"]["scorecard"]["steps"]}
+                self.assertIn("scorecard-context", steps["Resolve fresh scorecard context"]["run"])
+                metadata = steps["Fetch candidate metadata without checkout"]
+                self.assertEqual(metadata["env"]["HEAD_SHA"], "${{ steps.context.outputs.head_sha }}")
+                self.assertEqual(metadata["env"]["BASE_SHA"], "${{ steps.context.outputs.base_sha }}")
+                self.assertEqual(metadata["env"]["PR_NUMBER"], "${{ steps.context.outputs.pr_number }}")
                 self.assertIn(".proof-trusted/.proof/fetch_pr_metadata.py", text)
                 self.assertNotIn("sparse-checkout:", text)
                 self.assertNotIn("allow-unsafe-pr-checkout", text)
@@ -313,7 +329,7 @@ class ActionDistributionTests(unittest.TestCase):
         self.assertIn("types: [submitted, dismissed]", text)
         self.assertIn("concurrency:", text)
         self.assertIn(
-            "group: proof-scorecard-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}",
+            "group: proof-scorecard-${{ github.repository }}-${{ matrix.number || github.ref }}",
             text,
         )
         self.assertIn("cancel-in-progress: true", text)

@@ -47,6 +47,37 @@ def reason_code(reason: str | None) -> str | None:
     return head if head in REASON_ACTIONS else None
 
 
+def adoption_report(doctor_report: dict[str, Any], components: dict, *, operation: str) -> dict[str, Any]:
+    """Versioned observations for collectors; never upgrade local evidence trust."""
+    diagnostics = {row["id"]: row for row in doctor_report.get("checks", [])}
+    rows = []
+    for item in doctor_report.get("activation", []):
+        evidence = item["evidence"]
+        status = evidence["status"]
+        command = diagnostics.get("local.command." + item["id"], {})
+        rows.append({
+            "id": item["id"], "provider": item["authoritative_provider"],
+            "selected": item["selected"], "mode": item["policy_mode"],
+            "installed": all(row["installed"] for row in item["installed_prerequisites"]),
+            "configured": not item["configuration_gaps"],
+            "configuration_source": command.get("configuration_source"),
+            "executed": True if status in {"passed", "failed"} else None,
+            "verified": False,
+            "enforced": {"policy": item["policy_mode"] == "enforced", "platform": None},
+            "subject": {"type": evidence["subject_type"], "revision": evidence["revision"]},
+            "current_head": evidence["current_head"], "bound_to_head": evidence["bound_to_head"],
+            "evidence": {"status": status, "trust": "unverified-local-file", "links": evidence.get("links", [])},
+            "gaps": item["configuration_gaps"], "guide": item["guide"],
+        })
+    return {"version": 1, "kind": "toolkit-adoption", "operation": operation,
+            "components": {name: {"state": row["state"]} for name, row in components.items()},
+            "checks": rows,
+            "limits": ["Read-only observations; no producers executed.",
+                       "Executed describes a local report, not authenticated execution. Unknown is null.",
+                       "Verified stays false until a collector authenticates exact-subject provenance.",
+                       "Policy enforcement and platform enforcement are separate; platform settings are not inspected."]}
+
+
 def latest_evidence(target: Path) -> dict[str, Any] | None:
     path = target / ".artifacts" / "proof" / "evidence.json"
     if not path.is_file():

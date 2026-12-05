@@ -111,7 +111,7 @@ def placement(control: dict) -> list[str]:
     return points
 
 
-def plan(target: Path, checkpoint: str, *, operation: str | None = None) -> dict:
+def plan(target: Path, checkpoint: str, *, operation: str | None = None, graph: bool = False, base_ref: str | None = None) -> dict:
     operation = operation or ("release" if checkpoint in {"release", "deployment", "runtime"} else "change")
     result = {"version": 1, "kind": "checkpoint-plan", "checkpoint": checkpoint, "operation": operation,
               "decision": DECISIONS[checkpoint], "read_only": True, "authorization_granted": False,
@@ -173,6 +173,15 @@ def plan(target: Path, checkpoint: str, *, operation: str | None = None) -> dict
                                      "next_action": hints.get("execution", "Explicitly adopt a provider only if relevant; inactive is not a failed check.")})
     except (OSError, ValueError, KeyError, TypeError):
         result["gaps"].append("Installed policy/catalog/provider contracts are unavailable or invalid; this is not a passing plan.")
+    if graph:
+        try:
+            helper = trusted_module("tooling/execution_plan.py", "execution_plan.py")
+            result["execution_graph"] = helper.build(target, checkpoint, operation, base_ref=base_ref,
+                source_revision=result.get("source_revision"), subject=result["subject"], git=git,
+                evaluator=evaluator, activation=activation, placement=placement)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            result["execution_graph"] = None
+            result["gaps"].append("Execution graph unavailable: supply --base-ref with complete valid committed base contracts; no candidate-config fallback is permitted.")
     if checkpoint != "pre-commit":
         result["gaps"].append("No checkpoint runner is provided here; use the adopted producer and retain its original evidence.")
     return result
@@ -183,6 +192,11 @@ def render(value: dict) -> str:
     if value.get("kind") == "checkpoint-plan":
         lines += [value["decision"], "Subject: " + json.dumps(value["subject"]), "Checks (selection does not prove execution):"]
         lines += [f"- {row['name']}: {row['mode']}; {row['authoritative_provider'] or 'inactive'}; {row['next_action']}" for row in value["checks"] if row["recommended_here"]]
+        if value.get("execution_graph"):
+            graph = value["execution_graph"]
+            lines += ["Execution graph: " + graph["graph_id"], "Committed comparison base: " + graph["comparison_base"]]
+            lines += [f"- {node['id']}: {node['role']}; scope={node['scope']['kind']}; cost=unknown; depends on " + ", ".join(node["depends_on"])
+                      for node in graph["nodes"] if node["kind"] == "producer"]
         lines += ["Gap: " + gap for gap in value["gaps"]]
     else:
         lines += ["Subject: " + json.dumps(value["subject"]), "Applicable: " + str(value["applicable"])]
@@ -199,14 +213,20 @@ def main(argv=None) -> int:
     parser.add_argument("action", choices=("plan", "run", "verify"))
     parser.add_argument("--checkpoint", choices=CHECKPOINTS)
     parser.add_argument("--target", type=Path, default=Path.cwd())
+    parser.add_argument("--graph", action="store_true", help="include a read-only execution graph in plan; requires --base-ref")
+    parser.add_argument("--base-ref", help="caller-selected trusted committed comparison base for graph")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--expected-context", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.action != "plan" and (args.graph or args.base_ref):
+            raise ValueError("--graph and --base-ref are supported only by checkpoint plan")
+        if args.base_ref and not args.graph:
+            raise ValueError("--base-ref requires --graph")
         if args.action == "plan":
-            value = plan(args.target.resolve(), args.checkpoint or "pre-commit")
-            code = 0 if value["checks"] and value["subject"] else 1
+            value = plan(args.target.resolve(), args.checkpoint or "pre-commit", graph=args.graph, base_ref=args.base_ref)
+            code = 0 if value["checks"] and value["subject"] and (not args.graph or value.get("execution_graph")) else 1
         elif args.action == "verify":
             if not args.receipt:
                 parser.error("verify requires --receipt")

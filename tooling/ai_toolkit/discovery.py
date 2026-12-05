@@ -1,8 +1,9 @@
 """Detect repository structure, candidate commands, workflows, and agent clients.
 
 Discovery only reads files. It proposes repository commands as GitHub
-repository variables; it never writes them into a committed file, so a pull
-request cannot change what CI executes.
+repository variables; it never writes them into a committed file. A consumer
+may separately maintain reviewed .proof/commands.json configuration for local
+and unprivileged candidate execution.
 """
 
 from __future__ import annotations

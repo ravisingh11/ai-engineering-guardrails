@@ -167,7 +167,14 @@ def exact_local_revision(target: Path, reference: str) -> tuple[str | None, str 
     return revision, None
 
 
-def unavailable_local_evidence(revision: str, reason: str) -> dict[str, Any]:
+def provider_selected(selected: dict[str, dict[str, Any]], control_id: str, provider_id: str) -> bool:
+    """Gate before resolving configuration, setup, commands or scanner adapters."""
+    selection = selected.get(control_id)
+    return bool(selection and selection.get("mode") in {"advisory", "enforced"}
+                and provider_id in [selection["authoritative"], *selection.get("supplemental", [])])
+
+
+def unavailable_local_evidence(revision: str, reason: str, selected: dict[str, dict[str, Any]]) -> dict[str, Any]:
     results = {}
     for control_id, provider_id, producer in (
         ("repository-validation", "repository-validator", "local repository validation"),
@@ -177,9 +184,13 @@ def unavailable_local_evidence(revision: str, reason: str) -> dict[str, Any]:
         ("build", "repository-build", "Repository Build Command"),
         ("unit-tests", "repository-unit-tests", "Repository Unit Test Command"),
         ("changed-code-coverage", "repository-changed-code-coverage", "Repository Changed Code Coverage Command"),
+        ("format-and-lint", "repository-format-and-lint", "Repository Format and Lint Command"),
+        ("migration-validation", "repository-migration-validation", "Repository Migration Validation Command"),
         ("custom-static-analysis", "semgrep-ce", "Semgrep Community Edition 1.175.0"),
         ("secret-detection", "gitleaks", "Gitleaks CLI 8.30.1"),
     ):
+        if not provider_selected(selected, control_id, provider_id):
+            continue
         results[control_id] = {
             provider_id: {
                 "producer": producer,
@@ -199,10 +210,10 @@ def configuration_presence_evidence(path: Path, target: Path, provider_name: str
     }
 
 
-def local_evidence(target: Path, revision: str, base_ref: str) -> dict[str, Any]:
+def local_evidence(target: Path, revision: str, base_ref: str, *, selected: dict[str, dict[str, Any]]) -> dict[str, Any]:
     bound_revision, binding_error = local_binding(target, revision)
     if binding_error:
-        return unavailable_local_evidence(revision, binding_error)
+        return unavailable_local_evidence(revision, binding_error, selected)
     assert bound_revision is not None
     revision = bound_revision
     base_revision, base_error = exact_local_revision(target, base_ref)
@@ -214,6 +225,8 @@ def local_evidence(target: Path, revision: str, base_ref: str) -> dict[str, Any]
         ("repository-validation", "validate_repository.py", "local repository validation"),
         ("documentation-validation", "validate_documentation.py", "local documentation validation"),
     ):
+        if not provider_selected(selected, control_id, "repository-validator"):
+            continue
         validator = validators / filename
         if validator.exists():
             command = [sys.executable, str(validator)]
@@ -241,94 +254,100 @@ def local_evidence(target: Path, revision: str, base_ref: str) -> dict[str, Any]
             }
         results[control_id] = {"repository-validator": record}
 
-    ground_truth_validator = target / ".proof" / "validate_ground_truth.py"
-    ground_truth_policy = target / ".proof" / "ground-truth-ai.yaml"
-    if ground_truth_validator.exists() and ground_truth_policy.exists():
-        command = [sys.executable, str(ground_truth_validator), "--policy", str(ground_truth_policy)]
-        code, output = run(command, target)
-        record = result_for_command("repository ground-truth validator", command, code, output)
-    else:
-        record = {
-            "producer": "repository ground-truth validator",
-            "status": "not_run",
-            "reason": "repository ground-truth validator and policy are not both installed",
-        }
-    results["repository-ground-truth"] = {"repository-validator": record}
-
-    scope_validator = validators / "inspect_change_scope.py"
-    if scope_validator.exists() and base_error:
-        record = {
-            "producer": "local change-scope inspection",
-            "status": "not_run",
-            "reason": base_error,
-        }
-    elif scope_validator.exists():
-        assert base_revision is not None
-        with tempfile.NamedTemporaryFile(suffix=".json") as scope_file:
-            command = [
-                sys.executable, str(scope_validator), "--base-ref", base_revision,
-                "--head-ref", revision, "--output", scope_file.name,
-            ]
+    if provider_selected(selected, "repository-ground-truth", "repository-validator"):
+        ground_truth_validator = target / ".proof" / "validate_ground_truth.py"
+        ground_truth_policy = target / ".proof" / "ground-truth-ai.yaml"
+        if ground_truth_validator.exists() and ground_truth_policy.exists():
+            command = [sys.executable, str(ground_truth_validator), "--policy", str(ground_truth_policy)]
             code, output = run(command, target)
-            if code == 0:
-                scope = load(Path(scope_file.name))
-                record = {
-                    "producer": "local change-scope inspection",
-                    "status": scope["status"],
-                    "evidence": [json.dumps(scope["metrics"], sort_keys=True)],
-                }
-                if "thresholds" in scope:
-                    metadata = {
-                        "version": 1,
-                        "metrics": scope["metrics"],
-                        "thresholds": scope["thresholds"],
+            record = result_for_command("repository ground-truth validator", command, code, output)
+        else:
+            record = {
+                "producer": "repository ground-truth validator",
+                "status": "not_run",
+                "reason": "repository ground-truth validator and policy are not both installed",
+            }
+        results["repository-ground-truth"] = {"repository-validator": record}
+
+    if provider_selected(selected, "change-scope", "repository-change-scope"):
+        scope_validator = validators / "inspect_change_scope.py"
+        if scope_validator.exists() and base_error:
+            record = {
+                "producer": "local change-scope inspection",
+                "status": "not_run",
+                "reason": base_error,
+            }
+        elif scope_validator.exists():
+            assert base_revision is not None
+            with tempfile.NamedTemporaryFile(suffix=".json") as scope_file:
+                command = [
+                    sys.executable, str(scope_validator), "--base-ref", base_revision,
+                    "--head-ref", revision, "--output", scope_file.name,
+                ]
+                code, output = run(command, target)
+                if code == 0:
+                    scope = load(Path(scope_file.name))
+                    record = {
+                        "producer": "local change-scope inspection",
+                        "status": scope["status"],
+                        "evidence": [json.dumps(scope["metrics"], sort_keys=True)],
                     }
-                    try:
-                        evaluator_module().validate_change_scope(metadata, scope["status"])
-                    except ValueError:
-                        # Optional display measurements cannot invalidate the
-                        # producer's independently determined policy result.
-                        pass
-                    else:
-                        record["change_scope"] = metadata
-            else:
-                record = {
-                    "producer": "local change-scope inspection",
-                    "status": "not_run",
-                    "reason": output[-1000:] or "change scope could not be evaluated",
-                }
-    else:
-        record = {
-            "producer": "local change-scope inspection",
-            "status": "not_run",
-            "reason": f"{scope_validator.relative_to(target)} is not installed in this repository",
-        }
-    results["change-scope"] = {"repository-change-scope": record}
+                    if "thresholds" in scope:
+                        metadata = {
+                            "version": 1,
+                            "metrics": scope["metrics"],
+                            "thresholds": scope["thresholds"],
+                        }
+                        try:
+                            evaluator_module().validate_change_scope(metadata, scope["status"])
+                        except ValueError:
+                            # Optional display measurements cannot invalidate the
+                            # producer's independently determined policy result.
+                            pass
+                        else:
+                            record["change_scope"] = metadata
+                else:
+                    record = {
+                        "producer": "local change-scope inspection",
+                        "status": "not_run",
+                        "reason": output[-1000:] or "change scope could not be evaluated",
+                    }
+        else:
+            record = {
+                "producer": "local change-scope inspection",
+                "status": "not_run",
+                "reason": f"{scope_validator.relative_to(target)} is not installed in this repository",
+            }
+        results["change-scope"] = {"repository-change-scope": record}
     producers = producer_module()
     for control_id, (_, provider_id, _) in producers.COMMAND_PRODUCERS.items():
+        if not provider_selected(selected, control_id, provider_id):
+            continue
         results[control_id] = {
             provider_id: producers.repository_command_result(
                 control_id, os.environ, target, revision=revision
             )
         }
-    results["custom-static-analysis"] = {
-        "semgrep-ce": revision_bound_tool_result(
-            producers,
-            target,
-            revision,
-            "Semgrep Community Edition 1.175.0",
-            lambda: producers.semgrep_result(target),
-        )
-    }
-    results["secret-detection"] = {
-        "gitleaks": revision_bound_tool_result(
-            producers,
-            target,
-            revision,
-            "Gitleaks CLI 8.30.1",
-            lambda: producers.gitleaks_result(target),
-        )
-    }
+    if provider_selected(selected, "custom-static-analysis", "semgrep-ce"):
+        results["custom-static-analysis"] = {
+            "semgrep-ce": revision_bound_tool_result(
+                producers,
+                target,
+                revision,
+                "Semgrep Community Edition 1.175.0",
+                lambda: producers.semgrep_result(target),
+            )
+        }
+    if provider_selected(selected, "secret-detection", "gitleaks"):
+        results["secret-detection"] = {
+            "gitleaks": revision_bound_tool_result(
+                producers,
+                target,
+                revision,
+                "Gitleaks CLI 8.30.1",
+                lambda: producers.gitleaks_result(target),
+            )
+        }
     return {"version": 2, "subject": {"type": "git-commit", "revision": revision}, "results": results}
 
 
@@ -496,7 +515,7 @@ def main() -> int:
         )
         if subject_type == "git-commit":
             revision = args.revision or run(["git", "rev-parse", "HEAD"], target)[1]
-            evidence = local_evidence(target, revision, args.base_ref)
+            evidence = local_evidence(target, revision, args.base_ref, selected=selected)
         else:
             if not args.revision:
                 raise ValueError(f"{subject_type} scans require --revision for the exact evaluated subject")

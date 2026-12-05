@@ -1,5 +1,8 @@
 # Toolkit quick start
 
+For the shortest candidate setup, use [First result](first-result.md). This page
+retains the full configuration and provider walkthrough.
+
 Use the [`ai-toolkit` CLI](install.md) to preview and install Proof and the seven
 starter skills, configure real repository commands, and collect evidence
 locally and on pull requests. Git, Python 3.11+, and a POSIX shell are the

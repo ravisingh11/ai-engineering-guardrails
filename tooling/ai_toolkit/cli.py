@@ -18,7 +18,7 @@ from . import VERSION, config, discovery, report, skills
 from .runtime import ROOT, ToolkitError, installed_runtime, relative, resolve_target, revision, run_python, script_path, sha256_file
 
 INSTALLER_MARKER = "# Proof installer-owned workflow."
-CHECKPOINT_RUNTIME_PATHS = {".proof/assurance.py", ".proof/checkpoints.py", ".proof/staged_checkpoint.py"}
+CHECKPOINT_RUNTIME_PATHS = {".proof/assurance.py", ".proof/checkpoints.py", ".proof/staged_checkpoint.py", ".proof/execution_plan.py"}
 ADAPTER_PROVIDERS = {
     "snyk-code": "snyk code test; SNYK_CODE_ARGS",
     "snyk-open-source": "snyk test; SNYK_OPEN_SOURCE_ARGS",
@@ -546,7 +546,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         arguments = ["--target", str(target), "--operation", args.operation, "--json"]
         if args.github:
             arguments.extend(["--github", args.github])
-        completed = run_python(script_path("doctor", target), arguments, cwd=target, capture=True, environment=quiet_environment())
+        # Inspection uses this CLI's trusted distribution, never executable
+        # helpers supplied by the repository being inventoried.
+        completed = run_python(script_path("doctor", target, prefer_installed=False), arguments, cwd=target, capture=True, environment=quiet_environment())
         if not completed.stdout.strip():
             raise ToolkitError("setup diagnostic unavailable: " + (completed.stderr or "").strip())
         doctor_report = json.loads(completed.stdout)
@@ -557,7 +559,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if any(row["state"] == "missing" for row in components.values()):
         exit_code = 1
     payload = {"version": 1, "kind": "toolkit-doctor", "components": components, "capabilities": rows, "proof": doctor_report, "activation": doctor_report.get("activation", [])}
-    _emit(payload, args.json, report.render_doctor(target, doctor_report, rows, components))
+    if getattr(args, "adoption", False):
+        payload = report.adoption_report(doctor_report, components, operation=args.operation)
+        _emit(payload, True, "")
+    else:
+        _emit(payload, args.json, report.render_doctor(target, doctor_report, rows, components))
     return exit_code
 
 
@@ -1065,6 +1071,10 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     arguments = [args.action, "--target", str(resolve_target(args.target))]
     if args.checkpoint is not None:
         arguments.extend(["--checkpoint", args.checkpoint])
+    if args.graph:
+        arguments.append("--graph")
+    if args.base_ref:
+        arguments.extend(["--base-ref", args.base_ref])
     if args.receipt:
         arguments.extend(["--receipt", str(args.receipt.absolute())])
     if args.expected_context:
@@ -1073,6 +1083,26 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
         arguments.append("--json")
     # Use the CLI distribution's code, never executable helpers from --target.
     return run_python(ROOT / "tooling" / "checkpoints.py", arguments, cwd=resolve_target(args.target)).returncode
+
+
+def cmd_task(args: argparse.Namespace) -> int:
+    arguments = [args.action, "--target", str(resolve_target(args.target)), "--manifest", str(args.manifest.absolute())]
+    for name in ("state", "attestation"):
+        value = getattr(args, name)
+        if value:
+            arguments.extend(["--" + name, str(value.absolute())])
+    if args.json:
+        arguments.append("--json")
+    return run_python(ROOT / "tooling" / "task_recipe.py", arguments, cwd=resolve_target(args.target)).returncode
+
+
+def cmd_telemetry(args: argparse.Namespace) -> int:
+    arguments = ["--input", str(args.input.absolute()), "--format", args.format]
+    for name in ("subject_type", "revision", "output"):
+        value = getattr(args, name)
+        if value:
+            arguments.extend(["--" + name.replace("_", "-"), str(value.absolute()) if isinstance(value, Path) else value])
+    return run_python(ROOT / "tooling" / "execution_telemetry.py", arguments, cwd=resolve_target(args.target)).returncode
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1092,9 +1122,28 @@ def build_parser() -> argparse.ArgumentParser:
     common(sub)
     sub.add_argument("action", choices=("plan", "run", "verify"))
     sub.add_argument("--checkpoint", default=None)
+    sub.add_argument("--graph", action="store_true", help="include read-only dependency graph; requires trusted --base-ref")
+    sub.add_argument("--base-ref", help="caller-selected trusted committed comparison base for graph")
     sub.add_argument("--receipt", type=Path)
     sub.add_argument("--expected-context", type=Path, help="current subject/dependencies supplied by the caller; never grants provider authority")
     sub.set_defaults(func=cmd_checkpoint)
+
+    sub = subparsers.add_parser("task", help="plan tasks and verify external task attestations without executing repository commands")
+    common(sub)
+    sub.add_argument("action", choices=("plan", "start", "attest", "refresh"))
+    sub.add_argument("--manifest", type=Path, required=True)
+    sub.add_argument("--state", type=Path)
+    sub.add_argument("--attestation", type=Path)
+    sub.set_defaults(func=cmd_task)
+
+    sub = subparsers.add_parser("telemetry", help="export bounded supplied execution observations; never run producers")
+    sub.add_argument("--target", type=Path, default=None)
+    sub.add_argument("--input", type=Path, required=True)
+    sub.add_argument("--subject-type", choices=("git-commit", "pull-request", "artifact", "environment", "git-index"))
+    sub.add_argument("--revision")
+    sub.add_argument("--format", choices=("json", "markdown"), default="json")
+    sub.add_argument("--output", type=Path, required=True)
+    sub.set_defaults(func=cmd_telemetry)
 
     sub = subparsers.add_parser("init", help="discover, preview, and install selected components")
     common(sub)
@@ -1114,6 +1163,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--operation", choices=("change", "release"), default="change")
     sub.add_argument("--github", metavar="OWNER/REPO")
     sub.set_defaults(func=cmd_doctor)
+
+    sub = subparsers.add_parser("adoption", help="export versioned read-only adoption observations as JSON")
+    common(sub)
+    sub.add_argument("--operation", choices=("change", "release"), default="change")
+    sub.set_defaults(func=cmd_doctor, github=None, adoption=True)
 
     sub = subparsers.add_parser("check", help="run the installed scanner and report what ran, failed, and remains unverified")
     common(sub)

@@ -243,6 +243,21 @@ class ConsumerLifecycleTests(unittest.TestCase):
                 self.assertEqual(ground_truth["status"], "passed")
                 self.assertIn("2 documents", "\n".join(ground_truth["evidence"]))
 
+    def test_file_only_commands_produce_real_revision_bound_pass_and_failure(self):
+        commands = {"build": self.environment["PROOF_BUILD_COMMAND"],
+                    "unit-tests": self.environment["PROOF_UNIT_TEST_COMMAND"]}
+        self.write(".proof/commands.json", json.dumps({"version": 1, "commands": commands}))
+        self.commit("test: configure repository-owned commands")
+        environment = {key: value for key, value in self.environment.items()
+                       if key not in {"PROOF_BUILD_COMMAND", "PROOF_UNIT_TEST_COMMAND"}}
+        card, evidence = self.scan("GREEN", "allow", environment=environment)
+        self.assert_command_result(card, evidence, "build", "passed", "advisory", "GREEN")
+        self.assert_command_result(card, evidence, "unit-tests", "passed", "advisory", "GREEN")
+        self.write("app.py", APP.replace("sum(prices)", "sum(prices) + 1"))
+        self.commit("test: introduce file-command regression")
+        card, evidence = self.scan("ORANGE", "allow", environment=environment)
+        self.assert_command_result(card, evidence, "unit-tests", "failed", "advisory", "ORANGE")
+
     @staticmethod
     def outcome(card: dict) -> dict:
         # Producer output includes unittest wall-clock duration; compare the

@@ -22,8 +22,12 @@ class LifecycleWorkflowIntegrationTests(unittest.TestCase):
                     if step.get('name') == 'Collect optional artifact and verification-environment evidence')
 
     def test_collection_requires_explicit_lifecycle_stage_as_well_as_opt_in(self):
-        self.assertEqual(self.collector()['if'], "${{ github.event.pull_request != null && vars.PROOF_LIFECYCLE_ENABLED == 'true' && vars.PROOF_SCORECARD_STAGE == 'lifecycle' }}")
+        self.assertEqual(self.collector()['if'], "${{ matrix.number != 0 && vars.PROOF_LIFECYCLE_ENABLED == 'true' && vars.PROOF_SCORECARD_STAGE == 'lifecycle' }}")
         self.assertEqual(workflow('proof-scorecard.yml')['permissions']['attestations'], 'read')
+        self.assertEqual(self.collector()['env']['REVISION'], '${{ steps.context.outputs.head_sha }}')
+        self.assertEqual(self.collector()['env']['BASE_REVISION'], '${{ steps.context.outputs.base_sha }}')
+        self.assertEqual(self.collector()['env']['PULL_REQUEST_NUMBER'], '${{ steps.context.outputs.pr_number }}')
+        self.assertEqual(self.collector()['env']['TRUSTED_WORKFLOW_REF'], '${{ steps.context.outputs.workflow_ref }}')
 
     def execute_collector(self, directory, script=None):
         root = Path(directory)
@@ -33,7 +37,7 @@ class LifecycleWorkflowIntegrationTests(unittest.TestCase):
             collector.write_text(script)
         environment = {**os.environ, 'GH_TOKEN': 'unused-test-token',
                        'GITHUB_REPOSITORY': 'owner/repo', 'REVISION': 'a' * 40,
-                       'BASE_REVISION': 'b' * 40, 'BASE_REF': 'main', 'PULL_REQUEST_NUMBER': '12',
+                       'BASE_REVISION': 'b' * 40, 'TRUSTED_WORKFLOW_REF': 'refs/heads/main', 'PULL_REQUEST_NUMBER': '12',
                        'GITHUB_ENV': str(root / 'env'), 'GITHUB_STEP_SUMMARY': str(root / 'summary')}
         return subprocess.run(['bash', '-c', self.collector()['run']], cwd=root,
                               env=environment, capture_output=True, text=True)
