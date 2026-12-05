@@ -362,6 +362,8 @@ def verify(archive: Path, legacy_archive: Path, revision: str) -> dict:
         provider_path = new / ".proof/providers.yaml"
         original_providers = provider_path.read_bytes()
         altered_providers = json.loads(original_providers)
+        candidate_provider = json.loads(new_payload["policies/provider-config.yaml"])["providers"]["github-actions-combined-unit-tests"]
+        altered_providers["providers"].setdefault("github-actions-combined-unit-tests", candidate_provider)
         altered_providers["providers"]["github-actions-combined-unit-tests"]["enabled_by_default"] = True
         provider_path.write_text(json.dumps(altered_providers))
         try:
